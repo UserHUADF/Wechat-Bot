@@ -59,11 +59,11 @@
     <div class="main-shell">
       <header class="topbar">
         <div class="title-group">
-          <h1 id="page-title">对话</h1>
+          <h1 id="page-title">ClawBot 私聊</h1>
           <span class="demo-label" id="demo-label" hidden>模拟模式</span>
         </div>
         <div class="topbar-actions">
-          <span class="mode-status" id="mode-status"><span class="mode-dot" id="mode-dot" data-state="waiting"></span><span id="mode-label">正在连接</span></span>
+          <span class="mode-status" id="mode-status" role="status"><span class="mode-dot" id="mode-dot" data-state="waiting" aria-hidden="true"></span><span id="mode-label">正在连接</span></span>
           <button class="button button-secondary pause-button" id="pause-button" type="button" disabled>
             <svg class="icon" aria-hidden="true"><use id="pause-icon" href="#icon-pause"/></svg><span id="pause-label">暂停回复</span>
           </button>
@@ -75,11 +75,6 @@
       <main class="workspace" id="workspace">
         <section class="view conversation-view" id="view-chat" aria-label="消息与回复详情">
           <section class="conversation" aria-label="对话记录">
-            <header class="conversation-header">
-              <span class="channel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg></span>
-              <div class="channel-title"><h2>ClawBot 私聊</h2><p id="channel-meta">等待加载</p></div>
-              <button type="button" class="button button-undecorated context-button" id="clear-context" title="清空供回复参考的近期对话" disabled>开启新对话</button>
-            </header>
             <div class="thread" id="thread" role="region" aria-label="聊天时间线" tabindex="0">
               <div class="older-control" id="older-control" hidden><button type="button" class="button button-secondary" id="load-older"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg>查看更早消息</button></div>
               <div class="empty-state" id="chat-empty">
@@ -90,16 +85,22 @@
               </div>
               <div id="message-list" class="message-list"></div>
             </div>
-            <form class="demo-composer" id="demo-composer" hidden>
-              <label for="demo-message" class="sr-only">模拟一条微信消息</label>
-              <input type="text" id="demo-message" maxlength="1200" placeholder="模拟一条微信消息" required>
-              <button class="button button-primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg>模拟接收</button>
-            </form>
-            <footer class="thread-footer" id="live-footer"><span class="footer-dot" aria-hidden="true"></span>在手机微信的 ClawBot 会话里发送消息</footer>
+            <footer class="conversation-footer">
+              <form class="demo-composer" id="demo-composer" hidden>
+                <label for="demo-message" class="sr-only">模拟一条微信消息</label>
+                <input type="text" id="demo-message" maxlength="1200" placeholder="模拟一条微信消息" required>
+                <button class="button button-primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg>模拟接收</button>
+              </form>
+              <p class="thread-footer" id="live-footer"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg>在手机微信的 ClawBot 会话里发送消息</p>
+              <button type="button" class="button button-undecorated context-button" id="clear-context" title="清空供回复参考的近期对话" disabled>开启新对话</button>
+            </footer>
           </section>
 
-          <aside class="detail-panel" aria-label="选中回复的详情">
-            <header class="detail-header"><h2>回复详情</h2><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg></header>
+          <aside class="detail-panel" id="reply-detail" aria-labelledby="detail-heading">
+            <header class="detail-header">
+              <h2 id="detail-heading">回复详情</h2>
+              <button type="button" class="icon-button detail-close" id="detail-close" aria-label="关闭回复详情"><svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg></button>
+            </header>
             <div id="detail-empty" class="detail-empty"><svg class="icon" aria-hidden="true"><use href="#icon-status"/></svg><p>选择一条对话，查看回复状态和耗时。</p></div>
             <div class="detail-content" id="detail-content" hidden>
               <div class="detail-summary"><p id="detail-excerpt"></p><time id="detail-time"></time></div>
@@ -115,12 +116,12 @@
           </aside>
         </section>
 
-        <section class="view detail-view" id="view-role" aria-labelledby="role-heading" hidden>
+        <section class="view detail-view" id="view-role" aria-labelledby="page-title" hidden>
           <div class="page-content">
-            <div class="page-intro"><h2 id="role-heading">陪聊角色</h2><p>设定它以什么身份、用什么语气和你对话。</p></div>
+            <p class="page-intro">设定身份和语气，保存前可以先试聊。</p>
             <div class="editor-grid">
               <section class="sheet" aria-label="编辑角色">
-                <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-role"/></svg></span><h3>角色设定</h3></div>
+                <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-role"/></svg></span><h2>角色设定</h2></div>
                 <form id="role-form" class="form-stack">
                   <div class="field"><label for="role-identity">角色身份</label><input type="text" id="role-identity" maxlength="80" placeholder="例如，耐心的中文陪聊伙伴" required></div>
                   <div class="field"><label for="role-tone">说话语气</label><textarea id="role-tone" rows="5" maxlength="500" placeholder="例如，先听我说完，再视情况给建议。" required></textarea></div>
@@ -128,7 +129,7 @@
                 </form>
               </section>
               <section class="sheet" aria-label="试聊">
-                <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg></span><h3>试聊</h3></div>
+                <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg></span><h2>试聊</h2></div>
                 <p class="sheet-description">用当前填写的角色试聊。结果留在此窗口。</p>
                 <form id="test-form" class="form-stack">
                   <div class="field"><label for="test-message">示例消息</label><textarea id="test-message" rows="3" maxlength="1200" placeholder="例如，今天工作有点累。" required></textarea></div>
@@ -140,9 +141,9 @@
           </div>
         </section>
 
-        <section class="view detail-view" id="view-memory" aria-labelledby="memory-heading" hidden>
+        <section class="view detail-view" id="view-memory" aria-labelledby="page-title" hidden>
           <div class="page-content narrow-content">
-            <div class="page-intro"><h2 id="memory-heading">长期记忆</h2><p>开启的条目会供后续回复参考。你可以从对话里标记，也可以直接新增。</p></div>
+            <p class="page-intro">开启的条目会供后续回复参考。你可以从对话里标记，也可以直接新增。</p>
             <section class="sheet" aria-label="新增记忆">
               <form class="form-stack" id="memory-form">
                 <div class="field"><label for="memory-text">新增记忆</label><textarea id="memory-text" rows="2" maxlength="600" placeholder="例如，我倾诉时更希望先被听见。" required></textarea></div>
@@ -150,58 +151,63 @@
               </form>
             </section>
             <section class="memory-list-section" aria-label="已保存记忆">
-              <div class="section-heading"><h3>已保存记忆</h3><span id="memory-count" class="hint"></span></div>
+              <div class="section-heading"><h2>已保存记忆</h2><span id="memory-count" class="hint"></span></div>
               <div id="memory-list" class="memory-list"></div>
               <div class="memory-empty" id="memory-empty" hidden><svg class="icon" aria-hidden="true"><use href="#icon-memory"/></svg><p>还没有保存的记忆。</p></div>
             </section>
           </div>
         </section>
 
-        <section class="view detail-view" id="view-settings" aria-labelledby="settings-heading" hidden>
-          <div class="page-content narrow-content">
-            <div class="page-intro"><h2 id="settings-heading">接入设置</h2><p>管理这台电脑的微信连接和模型。</p></div>
-            <section class="sheet" aria-label="微信连接">
-              <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-link"/></svg></span><h3>微信 ClawBot</h3><span id="binding-connection" class="status-pill"></span></div>
-              <p class="sheet-description" id="binding-description">在手机微信里启用 ClawBot，扫码绑定后即可收发私聊文字。</p>
-              <p id="binding-error" class="error-callout" role="status" hidden></p>
-              <div class="binding-area" id="binding-area" hidden>
-                <img id="binding-qr" width="192" height="192" alt="微信 ClawBot 绑定二维码" hidden>
-                <p id="binding-progress" class="hint"></p>
+        <section class="view detail-view" id="view-settings" aria-labelledby="page-title" hidden>
+          <div class="page-content">
+            <p class="page-intro">设置仅在这台电脑上生效。</p>
+            <div class="settings-grid">
+              <section class="sheet" aria-label="模型服务商设置">
+                <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg></span><h2>模型服务商</h2><span id="model-status" class="status-pill"></span></div>
+                <p class="sheet-description" id="model-name">正在加载模型配置…</p>
+                <form class="form-stack" id="provider-form" autocomplete="off" hidden>
+                  <div class="field"><label for="provider-name">服务商名称</label><input id="provider-name" maxlength="80" placeholder="例如，OpenAI" required></div>
+                  <div class="field"><label for="provider-base-url">API 地址</label><input id="provider-base-url" type="url" spellcheck="false" autocapitalize="none" maxlength="512" placeholder="https://api.openai.com/v1" aria-describedby="provider-url-hint" required><span id="provider-url-hint" class="hint">填写服务商提供的 OpenAI 兼容 API 基础地址。</span></div>
+                  <div class="field"><label for="provider-protocol">接口类型</label><select id="provider-protocol"><option value="responses">Responses</option><option value="chat-completions">Chat Completions</option></select></div>
+                  <div class="field"><label for="api-key">API 密钥</label><input id="api-key" type="password" autocomplete="off" spellcheck="false" maxlength="512" placeholder="输入服务商 API 密钥"></div>
+                  <div class="field">
+                    <label for="provider-model">模型 ID</label>
+                    <div class="provider-model-row"><input id="provider-model" spellcheck="false" autocapitalize="none" maxlength="260" placeholder="填写模型 ID 或从查询结果选择" required><button type="button" class="button button-secondary" id="query-models">查询模型</button></div>
+                    <label class="sr-only" for="provider-model-options">选择查询到的模型</label><select id="provider-model-options" hidden></select>
+                    <p class="hint" id="model-query-feedback" role="status" hidden></p>
+                  </div>
+                  <div class="form-footer"><span class="hint">密钥保存在本机。生成回复时，当前消息、所需的近期对话和启用的记忆会发送给所选服务商。</span><button type="submit" class="button button-primary" id="save-provider">保存服务商</button></div>
+                </form>
+              </section>
+              <div class="settings-support">
+                <section class="sheet" aria-label="微信连接">
+                  <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-link"/></svg></span><h2>微信 ClawBot</h2><span id="binding-connection" class="status-pill"></span></div>
+                  <p class="sheet-description" id="binding-description">在手机微信里启用 ClawBot，扫码绑定后即可收发私聊文字。</p>
+                  <p id="binding-error" class="error-callout" role="status" hidden></p>
+                  <div class="binding-area" id="binding-area" hidden>
+                    <img id="binding-qr" width="192" height="192" alt="微信 ClawBot 绑定二维码" hidden>
+                    <p id="binding-progress" class="hint"></p>
+                  </div>
+                  <form class="form-stack" id="pin-form" hidden>
+                    <div class="field"><label for="binding-pin">配对码</label><input id="binding-pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]+" maxlength="12" required></div>
+                    <div class="form-footer"><button class="button button-primary" type="submit">提交配对码</button></div>
+                  </form>
+                  <div class="settings-actions"><button type="button" class="button button-secondary" id="bind-start">绑定微信</button><button type="button" class="button button-undecorated" id="bind-cancel" hidden>取消扫码</button></div>
+                </section>
+                <section class="sheet" aria-label="本机数据与退出">
+                  <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-status"/></svg></span><h2>本机数据与运行</h2></div>
+                  <div class="settings-row"><div><strong>清空聊天历史</strong><p>删除这台电脑保存的聊天记录和近期上下文。</p></div><button type="button" class="button button-secondary button-danger" id="clear-history">清空历史</button></div>
+                  <div class="settings-row"><div><strong>停止陪聊</strong><p>停止接收和回复微信消息。</p></div><button type="button" class="button button-secondary" id="stop-service"><svg class="icon" aria-hidden="true"><use href="#icon-power"/></svg>停止运行</button></div>
+                </section>
               </div>
-              <form class="form-stack" id="pin-form" hidden>
-                <div class="field"><label for="binding-pin">配对码</label><input id="binding-pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]+" maxlength="12" required></div>
-                <div class="form-footer"><button class="button button-primary" type="submit">提交配对码</button></div>
-              </form>
-              <div class="settings-actions"><button type="button" class="button button-secondary" id="bind-start">绑定微信</button><button type="button" class="button button-undecorated" id="bind-cancel" hidden>取消扫码</button></div>
-            </section>
-            <section class="sheet" aria-label="模型服务商设置">
-              <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg></span><h3>模型服务商</h3><span id="model-status" class="status-pill"></span></div>
-              <p class="sheet-description" id="model-name">正在加载模型配置…</p>
-              <form class="form-stack" id="provider-form" autocomplete="off" hidden>
-                <div class="field"><label for="provider-name">服务商名称</label><input id="provider-name" maxlength="80" placeholder="例如，OpenAI" required></div>
-                <div class="field"><label for="provider-base-url">API 地址</label><input id="provider-base-url" type="url" spellcheck="false" autocapitalize="none" maxlength="512" placeholder="https://api.openai.com/v1" aria-describedby="provider-url-hint" required><span id="provider-url-hint" class="hint">填写服务商提供的 OpenAI 兼容 API 基础地址。</span></div>
-                <div class="field"><label for="provider-protocol">接口类型</label><select id="provider-protocol"><option value="responses">Responses</option><option value="chat-completions">Chat Completions</option></select></div>
-                <div class="field"><label for="api-key">API 密钥</label><input id="api-key" type="password" autocomplete="off" spellcheck="false" maxlength="512" placeholder="输入服务商 API 密钥"></div>
-                <div class="field">
-                  <label for="provider-model">模型 ID</label>
-                  <div class="provider-model-row"><input id="provider-model" spellcheck="false" autocapitalize="none" maxlength="260" placeholder="填写模型 ID 或从查询结果选择" required><button type="button" class="button button-secondary" id="query-models">查询模型</button></div>
-                  <label class="sr-only" for="provider-model-options">选择查询到的模型</label><select id="provider-model-options" hidden></select>
-                  <p class="hint" id="model-query-feedback" role="status" hidden></p>
-                </div>
-                <div class="form-footer"><span class="hint">密钥保存在本机。生成回复时，当前消息、所需的近期对话和启用的记忆会发送给所选服务商。</span><button type="submit" class="button button-primary" id="save-provider">保存服务商</button></div>
-              </form>
-            </section>
-            <section class="sheet" aria-label="本机数据与退出">
-              <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-status"/></svg></span><h3>本机数据与运行</h3></div>
-              <div class="settings-row"><div><strong>清空聊天历史</strong><p>删除这台电脑保存的聊天记录和近期上下文。</p></div><button type="button" class="button button-secondary button-danger" id="clear-history">清空历史</button></div>
-              <div class="settings-row"><div><strong>停止陪聊</strong><p>停止接收和回复微信消息。</p></div><button type="button" class="button button-secondary" id="stop-service"><svg class="icon" aria-hidden="true"><use href="#icon-power"/></svg>停止运行</button></div>
-            </section>
+            </div>
           </div>
         </section>
       </main>
     </div>
   </div>
 
+  <dialog id="detail-dialog" class="dialog detail-dialog" aria-label="回复详情"></dialog>
   <dialog id="confirm-dialog" class="dialog">
     <form method="dialog">
       <h2 id="confirm-title"></h2><p id="confirm-text"></p>

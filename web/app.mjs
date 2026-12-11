@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const pageTitles = { chat: '对话', role: '角色', memory: '记忆', settings: '接入设置' };
+const pageTitles = { chat: 'ClawBot 私聊', role: '陪聊角色', memory: '长期记忆', settings: '接入设置' };
 const connectionLabels = {
   unbound: '微信未绑定', connecting: '正在连接微信', online: '微信已连接',
   disconnected: '微信连接中断', expired: '微信绑定已失效',
@@ -12,6 +12,8 @@ const statusLabels = {
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const calendar = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
 const svgNS = 'http://www.w3.org/2000/svg';
+const narrowLayout = matchMedia('(max-width: 820px)');
+const detailDialog = $('detail-dialog');
 const providerFields = {
   name: $('provider-name'),
   baseUrl: $('provider-base-url'),
@@ -22,6 +24,7 @@ const providerFields = {
 let state;
 let activeView = 'chat';
 let selectedId;
+let detailTrigger;
 let followLatest = true;
 let stopped = false;
 let refreshRequest;
@@ -162,6 +165,7 @@ function confirmAction({ title, text, label, danger = false }) {
 function setView(view, writeHash = true) {
   if (!Object.hasOwn(pageTitles, view)) view = 'chat';
   activeView = view;
+  if (view !== 'chat' && detailDialog.open) detailDialog.close();
   $('page-title').textContent = pageTitles[view];
   for (const name of Object.keys(pageTitles)) $('view-' + name).hidden = name !== view;
   for (const control of document.querySelectorAll('.nav-button')) {
@@ -191,14 +195,15 @@ function renderControls() {
     mode = '自动回复中';
     modeState = 'active';
   }
-  $('mode-label').textContent = mode;
+  if ($('mode-label').textContent !== mode) $('mode-label').textContent = mode;
   $('mode-dot').dataset.state = modeState;
+  $('mode-status').dataset.state = modeState;
+  $('pause-button').dataset.state = modeState;
   $('pause-icon').setAttribute('href', paused ? '#icon-play' : '#icon-pause');
   $('pause-label').textContent = paused ? '恢复回复' : '暂停回复';
   $('pause-button').disabled = !state || !online || stopped || $('pause-button').dataset.busy === 'true';
   $('clear-context').disabled = !state || !online || stopped || $('clear-context').dataset.busy === 'true';
   $('demo-label').hidden = state?.mode !== 'demo';
-  $('channel-meta').textContent = !state ? '等待加载' : state.mode === 'demo' ? '本机模拟对话' : connectionLabels[connectionState] || '微信状态未知';
   $('demo-composer').hidden = state?.mode !== 'demo';
   $('live-footer').hidden = state?.mode === 'demo';
   const bannerText = stopped ? '陪聊已停止。重新启动程序后继续。' : !online ? '无法连接本机程序，正在尝试重连。' : '';
@@ -218,13 +223,23 @@ function chatMessages() {
   return [...messages.values()].sort((a, b) => a.id - b.id);
 }
 
-function selectMessage(id) {
+function selectMessage(id, trigger) {
   followLatest = false;
-  if (id === selectedId) return;
-  selectedId = id;
-  const buttons = $('message-list').querySelectorAll('.bubble');
-  for (const element of buttons) element.setAttribute('aria-pressed', element.dataset.id === String(selectedId));
-  renderMessageDetail(chatMessages().find((message) => message.id === selectedId));
+  if (id !== selectedId) {
+    selectedId = id;
+    for (const turn of $('message-list').querySelectorAll('.turn')) {
+      const selected = turn.dataset.id === String(id);
+      turn.dataset.selected = selected;
+      for (const bubble of turn.querySelectorAll('.bubble')) bubble.setAttribute('aria-pressed', selected);
+    }
+    renderMessageDetail(chatMessages().find((message) => message.id === id));
+  }
+  if (narrowLayout.matches && !detailDialog.open) {
+    detailTrigger = trigger;
+    detailDialog.append($('reply-detail'));
+    detailDialog.showModal();
+    $('detail-close').focus();
+  }
 }
 
 function messageRow(message, outgoing) {
@@ -240,8 +255,9 @@ function messageRow(message, outgoing) {
   const bubble = node('button', outgoing && !message.reply ? 'bubble placeholder-bubble' : 'bubble', messageText);
   bubble.type = 'button';
   bubble.dataset.id = message.id;
+  bubble.setAttribute('aria-controls', 'reply-detail');
   bubble.setAttribute('aria-pressed', message.id === selectedId);
-  bubble.addEventListener('click', () => selectMessage(message.id));
+  bubble.addEventListener('click', () => selectMessage(message.id, bubble));
   content.append(meta, bubble);
 
   if (outgoing && message.reply) {
@@ -307,6 +323,8 @@ function renderConversation(prependOlder = false) {
     if (day && day !== lastDay) fragment.append(node('p', 'date-marker', day));
     lastDay = day;
     const turn = node('article', 'turn');
+    turn.dataset.id = message.id;
+    turn.dataset.selected = message.id === selectedId;
     turn.append(messageRow(message, false));
     if (message.reply || !['received', 'queued', 'paused'].includes(message.status)) turn.append(messageRow(message, true));
     fragment.append(turn);
@@ -481,6 +499,31 @@ for (const control of document.querySelectorAll('[data-view]')) {
   control.addEventListener('click', () => setView(control.dataset.view));
 }
 window.addEventListener('hashchange', () => setView(location.hash.slice(1), false));
+$('message-list').addEventListener('keydown', (event) => {
+  if (!['ArrowUp', 'ArrowDown'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const bubbles = [...$('message-list').querySelectorAll('.bubble')];
+  const index = bubbles.indexOf(event.target);
+  if (index < 0) return;
+  const next = bubbles[index + (event.key === 'ArrowUp' ? -1 : 1)];
+  if (next) {
+    event.preventDefault();
+    next.focus();
+  }
+});
+$('detail-close').addEventListener('click', () => detailDialog.close());
+detailDialog.addEventListener('close', () => {
+  if (detailDialog.open) return;
+  $('view-chat').append($('reply-detail'));
+  const trigger = detailTrigger;
+  detailTrigger = undefined;
+  if (activeView !== 'chat' || !trigger) return;
+  const outgoing = Boolean(trigger.closest('.outgoing'));
+  const selector = `${outgoing ? '.outgoing' : '.message-row:not(.outgoing)'} .bubble[data-id="${trigger.dataset.id}"]`;
+  $('message-list').querySelector(selector)?.focus({ preventScroll: true });
+});
+narrowLayout.addEventListener('change', () => {
+  if (!narrowLayout.matches && detailDialog.open) detailDialog.close();
+});
 $('toast-dismiss').addEventListener('click', () => { $('toast').hidden = true; });
 $('pause-button').addEventListener('click', () => {
   if (!state) return;
