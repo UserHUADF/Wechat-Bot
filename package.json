@@ -1,0 +1,16 @@
+{
+  "name": "personal-wechat-companion",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "start": "node server.mjs",
+    "preview": "node server.mjs --demo --port 0",
+    "link": "./开始陪聊.command --link",
+    "demo": "./开始陪聊.command --demo",
+    "api-key": "./开始陪聊.command --api-key",
+    "test": "node --test"
+  },
+  "dependencies": { "qrcode": "1.5.4" }
+}

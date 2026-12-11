@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+
+test('本机面板可以处理自动回复、暂停和记忆，拒绝跨站写入', async (t) => {
+  const server = spawn(process.execPath, ['server.mjs', '--demo', '--port', '0', '--no-open'], {
+    cwd: new URL('.', import.meta.url),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = once(server, 'exit');
+  let output = '';
+  let errors = '';
+  server.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+  server.stderr.setEncoding('utf8').on('data', (chunk) => { errors += chunk; });
+  t.after(async () => {
+    if (server.exitCode === null && server.signalCode === null) server.kill();
+    await exited;
+  });
+
+  const deadline = Date.now() + 8000;
+  let origin;
+  while (Date.now() < deadline && server.exitCode === null) {
+    origin = output.match(/READY (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+    if (origin) break;
+    await delay(30);
+  }
+  assert.ok(origin, errors || '演示面板未就绪');
+
+  const call = (path, data, from = origin) => fetch(`${origin}${path}`, data === undefined ? {} : {
+    method: 'POST',
+    headers: { Origin: from, 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  const state = async () => (await call('/api/state')).json();
+  assert.equal((await call('/')).status, 200);
+  assert.equal((await state()).mode, 'demo');
+  assert.equal((await call('/api/pause', { paused: true }, 'https://example.invalid')).status, 403);
+  assert.equal((await call('/api/models', {}, 'https://example.invalid')).status, 403);
+  assert.equal((await call('/api/models', {})).status, 409);
+
+  assert.equal((await call('/api/pause', { paused: true })).status, 200);
+  assert.equal((await call('/api/demo/message', { text: '暂停时收到的模拟消息' })).status, 200);
+  assert.equal((await state()).messages.at(-1).status, 'paused');
+  assert.equal((await call('/api/pause', { paused: false })).status, 200);
+
+  const identity = '测试陪聊角色';
+  assert.equal((await call('/api/role', { identity, tone: '自然，简短' })).status, 200);
+  assert.equal((await call('/api/memory/add', { text: '测试用记忆条目' })).status, 200);
+  assert.equal((await call('/api/demo/message', { text: '恢复后收到的模拟消息' })).status, 200);
+  let snapshot;
+  const replyDeadline = Date.now() + 5000;
+  do {
+    snapshot = await state();
+    if (snapshot.messages.at(-1).status === 'accepted') break;
+    await delay(40);
+  } while (Date.now() < replyDeadline);
+  assert.ok(snapshot.memories.some(({ text }) => text === '测试用记忆条目'));
+  const [paused, answered] = snapshot.messages.slice(-2);
+  assert.equal(paused.status, 'paused');
+  assert.equal(answered.status, 'accepted');
+  assert.equal(answered.roleIdentity, identity);
+  assert.ok(answered.reply);
+
+  assert.equal((await call('/api/stop', {})).status, 200);
+  assert.deepEqual(await exited, [0, null]);
+});
