@@ -3,9 +3,11 @@ set -eu
 
 cd -- "$(dirname -- "$0")"
 if [[ "$#" -eq 0 ]]; then
-  if [[ -d "$HOME/Applications/微信陪聊.app" ]]; then
-    exec /usr/bin/open "$HOME/Applications/微信陪聊.app"
-  fi
+  for app in "$HOME/Applications/微信陪聊.app" "$PWD/发布/项目助手版/微信陪聊.app"; do
+    if [[ -f "$app/Contents/Resources/companion/project-service.mjs" ]]; then
+      exec /usr/bin/open "$app"
+    fi
+  done
   exec node server.mjs
 fi
 umask 077

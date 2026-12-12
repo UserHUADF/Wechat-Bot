@@ -39,6 +39,11 @@ test('本机面板可以处理自动回复、暂停和记忆，拒绝跨站写�
   assert.equal((await call('/api/pause', { paused: true }, 'https://example.invalid')).status, 403);
   assert.equal((await call('/api/models', {}, 'https://example.invalid')).status, 403);
   assert.equal((await call('/api/models', {})).status, 409);
+  assert.equal((await call('/api/projects/add', {}, 'https://example.invalid')).status, 403);
+  assert.equal((await call('/api/projects/add', { name: '演示', path: process.cwd() })).status, 409);
+  assert.equal((await call('/api/demo/message', { text: '/任务 演示 新建文件' })).status, 200);
+  assert.equal((await state()).agentTask, null);
+  assert.deepEqual((await state()).projects, []);
 
   assert.equal((await call('/api/pause', { paused: true })).status, 200);
   assert.equal((await call('/api/demo/message', { text: '暂停时收到的模拟消息' })).status, 200);

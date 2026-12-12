@@ -78,6 +78,9 @@ let parentWatch;
 const actions = new Map([
   ['/api/pause', ({ paused }) => service.setPaused(paused)],
   ['/api/role', (role) => service.setRole(role)],
+  ['/api/projects/add', (project) => service.addProject(project)],
+  ['/api/projects/remove', ({ name }) => service.removeProject(name)],
+  ['/api/agent/cancel', ({ id }) => service.cancelAgentTask(id)],
   ['/api/memory/add', (memory) => service.addMemory(memory)],
   ['/api/memory/update', ({ id, text, enabled }) => service.updateMemory(id, { text, enabled })],
   ['/api/memory/delete', ({ id }) => service.deleteMemory(id)],

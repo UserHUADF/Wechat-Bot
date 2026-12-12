@@ -14,7 +14,7 @@ export function isResetMessage(text) {
 }
 
 export function messageText(message, ownerId) {
-  if (message.message_type !== 1 || message.from_user_id !== ownerId ||
+  if (message.message_type !== 1 || message.message_state === 1 || message.from_user_id !== ownerId ||
       message.group_id || !message.context_token || !Array.isArray(message.item_list)) {
     return '';
   }

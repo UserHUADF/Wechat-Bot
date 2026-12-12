@@ -1,5 +1,9 @@
 const $ = (id) => document.getElementById(id);
-const pageTitles = { chat: 'ClawBot 私聊', role: '陪聊角色', memory: '长期记忆', settings: '接入设置' };
+const pageTitles = { chat: 'ClawBot 私聊', projects: '项目助手', role: '陪聊角色', memory: '长期记忆', settings: '接入设置' };
+const agentLabels = {
+  running: '执行中', cancelling: '正在取消', finished: '已结束',
+  failed: '失败', cancelled: '已取消', interrupted: '已中断',
+};
 const connectionLabels = {
   unbound: '微信未绑定', connecting: '正在连接微信', online: '微信已连接',
   disconnected: '微信连接中断', expired: '微信绑定已失效',
@@ -38,6 +42,8 @@ let editingMemoryText = '';
 let messageSignature;
 let detailSignature;
 let memorySignature;
+let projectSignature;
+let agentSignature;
 let noEarlierThan;
 let toastTimer;
 const olderMessages = new Map();
@@ -145,7 +151,7 @@ async function task(control, action, successText) {
 async function mutate(control, path, payload, successText) {
   return task(control, async () => {
     await api(path, payload);
-    await refresh();
+    await refresh(true);
   }, successText);
 }
 
@@ -192,7 +198,7 @@ function renderControls() {
     mode = '已暂停回复';
     modeState = 'paused';
   } else if (active && online) {
-    mode = '自动回复中';
+    mode = state.agentTask?.status === 'running' ? '任务执行中' : '自动回复中';
     modeState = 'active';
   }
   if ($('mode-label').textContent !== mode) $('mode-label').textContent = mode;
@@ -212,7 +218,7 @@ function renderControls() {
   const trialReady = state && (state.mode === 'demo' || state.apiConfigured);
   $('test-submit').disabled = !trialReady || !online || stopped || $('test-submit').dataset.busy === 'true';
   $('test-hint').textContent = state && !trialReady ? '请先在接入设置配置模型服务商。' : '';
-  for (const id of ['query-models', 'save-provider']) {
+  for (const id of ['query-models', 'save-provider', 'project-add', 'agent-cancel']) {
     $(id).disabled = !state || !online || stopped || $(id).dataset.busy === 'true';
   }
 }
@@ -242,15 +248,20 @@ function selectMessage(id, trigger) {
   }
 }
 
+function isProjectCommand(message) {
+  return /^[/／](项目|任务|状态|取消)/u.test(message.text);
+}
+
 function messageRow(message, outgoing) {
+  const isProject = isProjectCommand(message);
   const row = node('div', outgoing ? 'message-row outgoing' : 'message-row');
   const avatar = node('span', outgoing ? 'avatar agent-avatar' : 'avatar', outgoing ? undefined : '我');
   avatar.setAttribute('aria-hidden', 'true');
-  if (outgoing) avatar.append(icon('chat'));
+  if (outgoing) avatar.append(icon(isProject ? 'folder' : 'chat'));
 
   const content = node('div', 'message-content');
   const meta = node('div', 'message-meta');
-  meta.append(node('strong', '', outgoing ? '陪聊' : '我'), node('span', '', timeLabel(outgoing ? message.updatedAt : message.createdAt)));
+  meta.append(node('strong', '', outgoing ? (isProject ? '项目助手' : '陪聊') : '我'), node('span', '', timeLabel(outgoing ? message.updatedAt : message.createdAt)));
   const messageText = outgoing ? message.reply || statusLabels[message.status] || '等待回复' : message.text;
   const bubble = node('button', outgoing && !message.reply ? 'bubble placeholder-bubble' : 'bubble', messageText);
   bubble.type = 'button';
@@ -283,6 +294,7 @@ function renderMessageDetail(message) {
   setStatus($('detail-status'), statusLabels[message.status] || '等待回复', message.status);
   $('detail-latency').textContent = displayLatency(message.elapsedMs);
   $('detail-role').textContent = message.roleIdentity || '—';
+  $('remember-message').hidden = isProjectCommand(message);
   $('detail-tone-row').hidden = !message.roleTone;
   $('detail-tone').textContent = message.roleTone || '';
   $('detail-error-row').hidden = !message.error;
@@ -425,6 +437,53 @@ function renderMemories(focusEdit = false) {
   if (focusEdit && editInput) editInput.focus();
 }
 
+function renderProjects() {
+  const demo = state.mode === 'demo';
+  const projects = state.projects || [];
+  $('project-setup').hidden = demo || (state.connection.status === 'online' && state.apiConfigured);
+  const signature = JSON.stringify([projects, demo]);
+  if (signature === projectSignature) return;
+  projectSignature = signature;
+  $('project-form').hidden = demo;
+  $('project-demo').hidden = !demo;
+  $('project-count').textContent = projects.length ? `${projects.length} 个` : '';
+  $('project-empty').hidden = Boolean(projects.length);
+  $('project-example').textContent = `/任务 ${projects[0]?.name || '官网'} 新建一个带倒计时的活动页面`;
+  const list = document.createDocumentFragment();
+  for (const { name, path } of projects) {
+    const row = node('article', 'memory-item');
+    const main = node('div', 'memory-item-main');
+    main.append(node('strong', '', name), node('div', 'memory-item-meta', path));
+    const remove = button('解除授权', 'button-undecorated button-danger');
+    remove.setAttribute('aria-label', `解除「${name}」的授权`);
+    remove.addEventListener('click', async () => {
+      if (await confirmAction({ title: '解除项目授权？', text: `微信将无法再对「${name}」发起任务。目录和文件会保留。`, label: '解除授权', danger: true })) {
+        await mutate(remove, '/api/projects/remove', { name }, '项目授权已解除。');
+      }
+    });
+    row.append(main, remove);
+    list.append(row);
+  }
+  $('project-list').replaceChildren(list);
+}
+
+function renderAgentTask() {
+  const current = state.agentTask;
+  const signature = JSON.stringify([current, state.mode]);
+  if (signature === agentSignature) return;
+  agentSignature = signature;
+  $('agent-empty').hidden = Boolean(current);
+  $('agent-task').hidden = !current;
+  setStatus($('agent-status'), agentLabels[current?.status] || '暂无任务', current?.status || 'idle');
+  if (!current) return;
+  $('agent-project').textContent = `${current.project} · #${current.id}`;
+  $('agent-cancel').hidden = current.status !== 'running' || state.mode === 'demo';
+  $('agent-request').textContent = current.request;
+  $('agent-progress').textContent = `${dateLabel(current.updatedAt)} ${timeLabel(current.updatedAt)}　${current.progress || ''}`;
+  $('agent-result').hidden = !current.result;
+  $('agent-result').textContent = current.result || '';
+}
+
 function renderProviderKeyHint() {
   const address = providerFields.baseUrl.value.trim().replace(/\/+$/, '');
   const savedAddress = state?.provider?.baseUrl.replace(/\/+$/, '');
@@ -476,21 +535,28 @@ function renderSettings() {
   if (binding.status !== 'pin') $('binding-pin').value = '';
 }
 
-function refresh() {
+function refresh(afterMutation = false) {
   if (stopped) return Promise.resolve();
-  if (!refreshRequest) {
-    refreshRequest = api('/api/state').then((newState) => {
+  if (!refreshRequest || afterMutation) {
+    const pending = api('/api/state').then((newState) => {
+      if (refreshRequest !== pending || stopped) return;
       state = newState;
       online = true;
       renderControls();
       renderConversation();
+      renderProjects();
+      renderAgentTask();
       renderRole();
       renderMemories();
       renderSettings();
     }).catch(() => {
+      if (refreshRequest !== pending || stopped) return;
       online = false;
       renderControls();
-    }).finally(() => { refreshRequest = null; });
+    }).finally(() => {
+      if (refreshRequest === pending) refreshRequest = null;
+    });
+    refreshRequest = pending;
   }
   return refreshRequest;
 }
@@ -525,9 +591,12 @@ narrowLayout.addEventListener('change', () => {
   if (!narrowLayout.matches && detailDialog.open) detailDialog.close();
 });
 $('toast-dismiss').addEventListener('click', () => { $('toast').hidden = true; });
-$('pause-button').addEventListener('click', () => {
+$('pause-button').addEventListener('click', async () => {
   if (!state) return;
   const paused = !state.paused;
+  if (paused && state.agentTask?.status === 'running' && !await confirmAction({
+    title: '暂停回复并停止当前任务？', text: '已写入的文件会保留。恢复回复后，任务不会自动继续。', label: '暂停并停止任务',
+  })) return;
   mutate($('pause-button'), '/api/pause', { paused }, paused ? '已暂停，仍会记录收到的消息。' : '已恢复，将自动回复新收到的消息。');
 });
 $('clear-context').addEventListener('click', async () => {
@@ -547,7 +616,7 @@ $('load-older').addEventListener('click', () => {
 });
 $('remember-message').addEventListener('click', () => {
   const message = chatMessages().find((item) => item.id === selectedId);
-  if (!message) return;
+  if (!message || isProjectCommand(message)) return;
   setView('memory');
   const input = $('memory-text');
   input.value = message.text.slice(0, input.maxLength);
@@ -617,6 +686,19 @@ for (const field of [...Object.values(providerFields), $('api-key')]) {
   });
 }
 
+$('project-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const name = $('project-name').value.trim();
+  const path = $('project-path').value;
+  if (await mutate($('project-add'), '/api/projects/add', { name, path }, '项目已授权。')) {
+    if (name === $('project-name').value.trim() && path === $('project-path').value) $('project-form').reset();
+  }
+});
+$('agent-cancel').addEventListener('click', () => {
+  const current = state?.agentTask;
+  if (current?.status === 'running') mutate($('agent-cancel'), '/api/agent/cancel', { id: current.id }, '已请求取消。已写入的文件会保留。');
+});
+
 $('query-models').addEventListener('click', () => {
   const address = providerFields.baseUrl;
   const key = $('api-key');
@@ -657,7 +739,7 @@ $('provider-form').addEventListener('submit', (event) => {
       providerDirty = false;
       $('api-key').value = '';
     }
-    await refresh();
+    await refresh(true);
   }, '服务商已保存');
 });
 $('bind-start').addEventListener('click', () => mutate($('bind-start'), '/api/bind/start', {}));
@@ -673,7 +755,7 @@ $('clear-history').addEventListener('click', async () => {
       await api('/api/history/clear', {});
       olderMessages.clear();
       noEarlierThan = undefined;
-      await refresh();
+      await refresh(true);
       renderConversation();
     }, '本机聊天历史已清空。');
   }

@@ -12,6 +12,7 @@
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M7 18.5 3.5 21V8A4.5 4.5 0 0 1 8 3.5h8A4.5 4.5 0 0 1 20.5 8v6A4.5 4.5 0 0 1 16 18.5Z"/><path d="M8 9h8m-8 4h5"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="m10 11-3 2.5 3 2.5m4-5 3 2.5-3 2.5"/></symbol>
     <symbol id="icon-role" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/></symbol>
     <symbol id="icon-memory" viewBox="0 0 24 24"><path d="M7 3.5h10a1 1 0 0 1 1 1V21l-6-4-6 4V4.5a1 1 0 0 1 1-1Z"/><path d="M9 8h6"/></symbol>
     <symbol id="icon-link" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h4v4h-7v-3m7-4v1"/></symbol>
@@ -39,6 +40,7 @@
       </a>
       <nav class="navigation" aria-label="陪聊导航">
         <button type="button" class="nav-button" data-view="chat" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>对话</span></button>
+        <button type="button" class="nav-button" data-view="projects"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span>项目</span></button>
         <button type="button" class="nav-button" data-view="role"><svg class="icon" aria-hidden="true"><use href="#icon-role"/></svg><span>角色</span></button>
         <button type="button" class="nav-button" data-view="memory"><svg class="icon" aria-hidden="true"><use href="#icon-memory"/></svg><span>记忆</span></button>
         <button type="button" class="nav-button" data-view="settings"><svg class="icon" aria-hidden="true"><use href="#icon-link"/></svg><span>接入设置</span></button>
@@ -114,6 +116,52 @@
               <button type="button" class="button button-secondary memory-action" id="remember-message"><svg class="icon" aria-hidden="true"><use href="#icon-memory"/></svg>标为记忆</button>
             </div>
           </aside>
+        </section>
+
+        <section class="view detail-view" id="view-projects" aria-labelledby="page-title" hidden>
+          <div class="page-content">
+            <p class="page-intro">仅接受已绑定微信账号的 ClawBot 私聊指令。普通消息仍用于聊天。<a id="project-setup" href="#settings" hidden>前往接入设置，绑定微信并配置模型。</a></p>
+            <div class="settings-grid">
+              <div>
+                <section class="sheet" aria-label="最近任务">
+                  <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-status"/></svg></span><h2>最近任务</h2><span class="status-pill" id="agent-status" role="status"></span></div>
+                  <p class="hint" id="agent-empty">还没有任务。授权项目后，在微信里发送需求。</p>
+                  <div id="agent-task" hidden>
+                    <div class="form-footer"><strong id="agent-project"></strong><button type="button" id="agent-cancel" class="button button-secondary button-danger" hidden>取消任务</button></div>
+                    <p id="agent-request"></p>
+                    <p class="hint" id="agent-progress"></p>
+                    <div id="agent-result" class="trial-reply" hidden></div>
+                  </div>
+                </section>
+                <section class="sheet" aria-label="微信指令">
+                  <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg></span><h2>微信指令</h2></div>
+                  <p class="sheet-description">按「/任务 项目名 需求」的格式发消息。</p>
+                  <p class="trial-reply" id="project-example"></p>
+                  <div class="settings-row"><strong>/项目</strong><p>列出已授权项目</p></div>
+                  <div class="settings-row"><strong>/状态</strong><p>查看进度或最近一次结果</p></div>
+                  <div class="settings-row"><strong>/取消</strong><p>停止当前任务</p></div>
+                  <p class="hint">暂停回复也会停止任务。已写入的文件会保留。</p>
+                </section>
+              </div>
+              <div>
+                <section class="sheet" aria-label="授权项目">
+                  <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></span><h2>授权项目</h2></div>
+                  <p class="sheet-description">项目助手可读写目录内的文件，并将所需内容发送给已配置的模型服务商。仅授权可信且不含敏感信息的专用目录。</p>
+                  <form id="project-form" class="form-stack" autocomplete="off" hidden>
+                    <div class="field"><label for="project-name">项目名</label><input id="project-name" maxlength="32" placeholder="例如，官网" required aria-describedby="project-name-hint"><span class="hint" id="project-name-hint">1–32 个字符，可用中文、英文字母、数字、下划线和短横线。</span></div>
+                    <div class="field"><label for="project-path">本机目录</label><input id="project-path" spellcheck="false" placeholder="粘贴文件夹的绝对路径" required aria-describedby="project-path-hint"><span class="hint" id="project-path-hint">请填写已有目录的完整路径。新项目可以使用空目录。</span></div>
+                    <div class="form-footer align-end"><button class="button button-primary" id="project-add" type="submit"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加并授权</button></div>
+                  </form>
+                  <p class="hint" id="project-demo" hidden>模拟模式无法授权本机目录，也不会执行真实任务。</p>
+                </section>
+                <section class="memory-list-section" aria-label="已授权项目">
+                  <div class="section-heading"><h2>已授权项目</h2><span id="project-count" class="hint"></span></div>
+                  <div class="memory-list" id="project-list"></div>
+                  <p class="memory-empty" id="project-empty">未授权任何项目，任务执行已关闭。</p>
+                </section>
+              </div>
+            </div>
+          </div>
         </section>
 
         <section class="view detail-view" id="view-role" aria-labelledby="page-title" hidden>

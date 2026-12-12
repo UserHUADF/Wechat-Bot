@@ -57,7 +57,8 @@ function copy_backend() {
     local target="$1" file
     mkdir -p "$target/web"
 
-    for file in server.mjs companion-service.mjs history-store.mjs model.mjs chat.mjs wechat.mjs package.json package-lock.json; do
+    for file in server.mjs companion-service.mjs history-store.mjs model.mjs chat.mjs wechat.mjs \
+      project-service.mjs project-agent.mjs project-files.mjs project-check.mjs package.json package-lock.json; do
         cp -p -- "$project_dir/$file" "$target/"
     done
     for file in index.html styles.css app.mjs favicon.svg; do

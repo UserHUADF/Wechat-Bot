@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import { isResetMessage, messageText, SYSTEM_PROMPT } from './chat.mjs';
 import { openHistoryStore } from './history-store.mjs';
 import { DEFAULT_PROVIDER, generateReply, listModels, normalizeProviderBaseUrl } from './model.mjs';
+import { createProjectService } from './project-service.mjs';
 import { bindWeChat, createWeChat } from './wechat.mjs';
 
 const DEFAULT_ROLE = { identity: '中文陪聊伙伴', tone: '温和、自然、简短。先听我说，再按需要给建议。' };
@@ -102,7 +103,7 @@ function messageTimestamp(message) {
     ? timestamp : Date.now();
 }
 
-function messageEventKey(message) {
+function stableMessageKey(message) {
   for (const field of ['message_id', 'client_id', 'seq']) {
     const value = message[field];
     if ((typeof value === 'string' && value.trim() && value !== '0') ||
@@ -110,7 +111,6 @@ function messageEventKey(message) {
       return digest(JSON.stringify([message.from_user_id, field, String(value)]));
     }
   }
-  return digest(JSON.stringify(message));
 }
 
 export async function createCompanionService({ dataDir, demo = false }) {
@@ -122,6 +122,8 @@ export async function createCompanionService({ dataDir, demo = false }) {
   const historyHandle = await open(historyFile, 'a', 0o600);
   await historyHandle.close();
   const store = openHistoryStore(historyFile);
+  const agent = createProjectService(store, dataDir);
+  const projectReplies = new Set();
   const shutdown = new AbortController();
   const queue = [];
   let provider = DEFAULT_PROVIDER;
@@ -208,6 +210,18 @@ export async function createCompanionService({ dataDir, demo = false }) {
     }
 
     if (paused || signal.aborted) return;
+    await sendReply({ id, entry, transport }, reply, startedAt);
+  }
+
+  function expireSession(error) {
+    connection = { status: 'expired', error: weChatError(error) };
+    pollAbort?.abort();
+    agent.cancel();
+    queue.length = 0;
+    store.interruptPending();
+  }
+
+  async function sendReply({ id, entry, transport }, reply, startedAt) {
     const outgoingId = `wechat-companion-${randomUUID()}`;
     if (!store.beginSend(id, reply, outgoingId, Date.now())) return;
     try {
@@ -216,13 +230,27 @@ export async function createCompanionService({ dataDir, demo = false }) {
       store.complete(id, 'accepted', null, startedAt);
     } catch (error) {
       store.complete(id, sendResultUnknown(error) ? 'unknown' : 'failed', weChatError(error), startedAt);
-      if (error.sessionExpired) {
-        connection = { status: 'expired', error: weChatError(error) };
-        pollAbort?.abort();
-        queue.length = 0;
-        store.interruptPending();
-      }
+      if (error.sessionExpired) expireSession(error);
     }
+  }
+
+  async function projectReply(item) {
+    const startedAt = Date.now();
+    if (!store.beginReply(item.id, { identity: '项目助手', tone: null }, startedAt)) return;
+    const key = apiKey;
+    const settings = provider;
+    const ask = key ? (messages, signal) => generateReply(key, messages, signal, settings, true) : null;
+    const acknowledge = async (text, signal) => {
+      try {
+        await item.transport.reply(item.entry.message, text, signal);
+      } catch (error) {
+        // The task result is persisted even if the initial receipt cannot be delivered.
+        if (error.sessionExpired) expireSession(error);
+      }
+    };
+    const reply = demo ? '演示模式不会读写项目。请在正式模式的「项目」页登记目录。'
+      : await agent.command(item, acknowledge, ask);
+    if (!paused && !shutdown.signal.aborted) await sendReply(item, reply, startedAt);
   }
 
   function startDrain() {
@@ -242,7 +270,17 @@ export async function createCompanionService({ dataDir, demo = false }) {
   function receiveEntries(entries, transport, checkpoint) {
     const inserted = store.ingest(entries, checkpoint);
     if (paused) return;
-    for (const item of inserted) queue.push({ ...item, transport });
+    for (const item of inserted) {
+      if (!/^[/／](项目|任务|状态|取消)/u.test(item.entry.text)) {
+        queue.push({ ...item, transport });
+        continue;
+      }
+      // Status and cancellation must remain available while a project is running.
+      const pending = projectReply({ ...item, transport }).catch(() => {
+        store.complete(item.id, 'failed', '本机项目任务处理失败。', Date.now());
+      }).finally(() => projectReplies.delete(pending));
+      projectReplies.add(pending);
+    }
     startDrain();
   }
 
@@ -265,7 +303,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
         } catch (error) {
           if (signal.aborted) break;
           if (error.sessionExpired) {
-            connection = { status: 'expired', error: weChatError(error) };
+            expireSession(error);
             break;
           }
           connection = { status: 'disconnected', error: weChatError(error) };
@@ -279,8 +317,10 @@ export async function createCompanionService({ dataDir, demo = false }) {
           if (typeof message !== 'object' || !message) continue;
           const text = messageText(message, boundAccount.ownerId);
           if (!text) continue;
+          const stableId = stableMessageKey(message);
           entries.push({
-            eventKey: messageEventKey(message),
+            eventKey: stableId || digest(JSON.stringify(message)),
+            stableId,
             text,
             status: paused ? 'paused' : 'received',
             timestamp: messageTimestamp(message),
@@ -332,11 +372,13 @@ export async function createCompanionService({ dataDir, demo = false }) {
     binding = { status: 'waiting', qr: null, error: null };
     pollAbort?.abort();
     generationAbort?.abort();
+    agent.cancel();
     queue.length = 0;
     store.interruptPending();
     try {
       await pollTask;
       await drainTask;
+      await Promise.allSettled(projectReplies);
       signal.throwIfAborted();
       const credentials = await bindWeChat(async (code) => {
         const qr = await QRCode.toDataURL(code, { width: 400, margin: 3 });
@@ -346,6 +388,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
       await savePrivateFile(accountFile, JSON.stringify({ ...credentials, cursor: '' }));
       if (account && account.ownerId !== credentials.ownerId) clearContext();
       account = { ...credentials, cursor: '' };
+      agent.bind(account);
       didBind = true;
       binding = { status: 'success', qr: null, error: null };
     } catch (error) {
@@ -402,6 +445,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
     } catch {
       connection = { status: 'expired', error: '本机微信绑定无法读取。请检查后重新连接。' };
     }
+    if (account) agent.bind(account);
     startPoll();
   }
 
@@ -410,17 +454,30 @@ export async function createCompanionService({ dataDir, demo = false }) {
       return {
         mode: demo ? 'demo' : 'live', paused, connection, binding, role,
         apiConfigured: demo || Boolean(apiKey), apiModel: provider.model, provider,
+        ...agent.state(),
         messages: store.messages(), memories: store.memories(),
       };
     },
     getHistory(before) {
       return store.messages(requireId(before));
     },
+    addProject(value) {
+      if (bindingTask || connection.status === 'expired') throw userError('请先完成微信绑定。', 409);
+      agent.addProject(value);
+    },
+    removeProject(name) {
+      agent.removeProject(name);
+    },
+    cancelAgentTask(id) {
+      agent.cancelAgentTask(requireId(id));
+    },
     setPaused(value) {
       if (typeof value !== 'boolean') throw userError('暂停状态无效。');
       store.set('paused', String(value));
+      if (paused && !value) agent.resume();
       paused = value;
       if (paused) {
+        agent.cancel();
         queue.length = 0;
         store.pausePending();
         generationAbort?.abort();
@@ -443,6 +500,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
     },
     deleteHistory() {
       if (store.hasSending()) throw userError('正在向微信发送回复，请稍后清空历史。', 409);
+      agent.clearHistory();
       queue.length = 0;
       generationAbort?.abort();
       store.deleteHistory();
@@ -513,9 +571,10 @@ export async function createCompanionService({ dataDir, demo = false }) {
         pollAbort?.abort();
         bindingAbort?.abort();
         generationAbort?.abort();
+        agent.cancel();
         queue.length = 0;
         store.interruptPending();
-        await Promise.allSettled([pollTask, bindingTask, drainTask]);
+        await Promise.allSettled([pollTask, bindingTask, drainTask, ...projectReplies]);
         store.close();
       })();
       return closing;

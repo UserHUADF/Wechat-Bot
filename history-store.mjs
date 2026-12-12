@@ -82,7 +82,8 @@ export function openHistoryStore(file) {
     },
     recent(after, before) {
       return db.prepare(`SELECT text, reply FROM messages
-        WHERE id > ? AND id < ? AND status = 'accepted' ORDER BY id DESC LIMIT 6`).all(after, before);
+        WHERE id > ? AND id < ? AND status = 'accepted' AND role_tone IS NOT NULL
+        ORDER BY id DESC LIMIT 6`).all(after, before);
     },
     beginReply(id, { identity, tone }, timestamp) {
       return db.prepare(`UPDATE messages SET status = 'generating', role_identity = ?,

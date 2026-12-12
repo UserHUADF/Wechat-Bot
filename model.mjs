@@ -54,7 +54,7 @@ export async function listModels(apiKey, baseUrl, signal) {
   return [...new Set(names)].sort();
 }
 
-export async function generateReply(apiKey, messages, signal, provider = DEFAULT_PROVIDER) {
+export async function generateReply(apiKey, messages, signal, provider = DEFAULT_PROVIDER, project = false) {
   const baseUrl = normalizeProviderBaseUrl(provider.baseUrl);
   const { model, protocol } = provider;
   const responses = protocol === 'responses';
@@ -64,10 +64,10 @@ export async function generateReply(apiKey, messages, signal, provider = DEFAULT
     : { model, messages };
   if (responses && baseUrl === DEFAULT_PROVIDER.baseUrl && model === OPENAI_MODEL) {
     requestBody.reasoning = { effort: 'low' };
-    requestBody.max_output_tokens = 768;
+    requestBody.max_output_tokens = project ? 8192 : 768;
   }
   const path = responses ? '/responses' : '/chat/completions';
-  const data = await requestModelApi(apiKey, baseUrl + path, signal, 60_000, {
+  const data = await requestModelApi(apiKey, baseUrl + path, signal, project ? 120_000 : 60_000, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(requestBody),
