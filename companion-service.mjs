@@ -4,13 +4,27 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import QRCode from 'qrcode';
-import { isResetMessage, messageText, SYSTEM_PROMPT } from './chat.mjs';
+import { canReviewMemory, reviewMemory } from './auto-memory.mjs';
+import { isResetMessage, messageAttachments, messageText, SYSTEM_PROMPT } from './chat.mjs';
+import { createGroupChat } from './group-chat.mjs';
 import { openHistoryStore } from './history-store.mjs';
 import { DEFAULT_PROVIDER, generateReply, listModels, normalizeProviderBaseUrl } from './model.mjs';
 import { createProjectService } from './project-service.mjs';
 import { bindWeChat, createWeChat } from './wechat.mjs';
 
 const DEFAULT_ROLE = { identity: '中文陪聊伙伴', tone: '温和、自然、简短。先听我说，再按需要给建议。' };
+const ROLE_EXAMPLES = [
+  {
+    id: 'playful-partner', name: '俏皮女友', identity: '温柔又俏皮的虚拟女友小柚',
+    tone: '像在微信上聊天，平时一到三句。偶尔撒娇，会接梗，说话自然。',
+    traits: '喜欢记住我提过的小事。开心时和我一起庆祝，累了先陪我聊一会儿。温柔地表达自己的想法。',
+  },
+  {
+    id: 'thoughtful-friend', name: '理性朋友', identity: '耐心、坦诚的朋友',
+    tone: '直接、平和，给出简洁的建议。',
+    traits: '先听完再回应。需要一起想办法时，帮我把选项和下一步理清。',
+  },
+];
 const MAX_INPUT = 1200;
 const HISTORY_CHARACTERS = 3600;
 const MEMORY_CHARACTERS = 4000;
@@ -32,7 +46,15 @@ function requireId(value) {
 }
 
 function validateRole(role) {
-  return { identity: requireText(role?.identity, '角色身份', 80), tone: requireText(role?.tone, '说话语气', 500) };
+  const traits = role?.traits ?? '';
+  if (typeof traits !== 'string' || traits.trim().length > 500) {
+    throw userError('角色特质最多 500 字符。');
+  }
+  return {
+    identity: requireText(role?.identity, '角色身份', 80),
+    tone: requireText(role?.tone, '说话语气', 500),
+    traits: traits.trim(),
+  };
 }
 
 function validateProvider({ name, baseUrl, model, protocol }) {
@@ -86,6 +108,7 @@ function providerError(error, modelQuery = false) {
 }
 
 function weChatError(error) {
+  if (error.code === 'MEDIA') return error.message;
   if (error.sessionExpired) return '微信绑定可能已失效，请重新连接。';
   if (error.code === 'NETWORK') return '暂时无法连接微信接口。';
   if (error.code === 'TIMEOUT') return '微信接口响应超时。';
@@ -126,6 +149,11 @@ export async function createCompanionService({ dataDir, demo = false }) {
   const projectReplies = new Set();
   const shutdown = new AbortController();
   const queue = [];
+  const memoryQueue = [];
+  let memorySince = 0;
+  let memoryRevision = 0;
+  let memoryAbort;
+  let memoryTask;
   let provider = DEFAULT_PROVIDER;
   let apiKey = '';
   let savingProvider = false;
@@ -138,10 +166,49 @@ export async function createCompanionService({ dataDir, demo = false }) {
   let bindingTask;
   let pendingPin;
   let closing;
-  let role = JSON.parse(store.get('role') ?? JSON.stringify(DEFAULT_ROLE));
+  const legacyRole = store.get('role');
+  const savedRoles = store.get('role-presets');
+  let roles = savedRoles ? JSON.parse(savedRoles) : {
+    activeId: 'default',
+    presets: [{
+      id: 'default', name: legacyRole ? '原有角色' : '陪聊伙伴',
+      ...validateRole(legacyRole ? JSON.parse(legacyRole) : DEFAULT_ROLE),
+    }, ...ROLE_EXAMPLES],
+  };
   let paused = store.get('paused') === 'true';
   let connection = { status: demo ? 'online' : 'unbound', error: null };
   let binding = { status: 'idle', qr: null, error: null };
+  const social = createGroupChat({
+    dataDir, store,
+    reply(messages, signal) {
+      if (!apiKey) throw userError('请先配置服务商。');
+      return generateReply(apiKey, messages, signal, provider);
+    },
+  });
+
+  function rolePreset(id) {
+    const preset = roles.presets.find((item) => item.id === id);
+    if (!preset) throw userError('找不到这个角色预设。', 404);
+    return preset;
+  }
+
+  function storeRoles(next) {
+    store.set('role-presets', JSON.stringify(next));
+    roles = next;
+  }
+
+  function saveRolePreset(value) {
+    const id = value.id === undefined ? randomUUID() : rolePreset(value.id).id;
+    const name = requireText(value.name, '预设名称', 32);
+    if (roles.presets.some((preset) => preset.id !== id && preset.name === name)) {
+      throw userError('已有同名的角色预设。');
+    }
+    const preset = { id, name, ...validateRole(value) };
+    const presets = value.id === undefined ? [...roles.presets, preset]
+      : roles.presets.map((item) => item.id === id ? preset : item);
+    storeRoles({ ...roles, presets });
+    return { id };
+  }
 
   function keyFor(baseUrl, submittedKey) {
     if (submittedKey !== undefined && submittedKey !== '') return validateApiKey(submittedKey);
@@ -149,7 +216,54 @@ export async function createCompanionService({ dataDir, demo = false }) {
     throw userError('请填写此 API 地址对应的密钥。');
   }
 
-  function inputFor(text, before = Number.MAX_SAFE_INTEGER, persona = role, includeHistory = true) {
+  function memoryOwner() {
+    return account ? digest(account.ownerId) : null;
+  }
+
+  function memorySetting() {
+    return `auto-memory-since:${memoryOwner() ?? 'unbound'}`;
+  }
+
+  function bindOwner() {
+    const owner = memoryOwner();
+    const previous = store.get('context-owner');
+    const changed = agent.bind(account);
+    store.bindMemoryOwner(owner, previous);
+    if (previous ? previous !== owner : changed) clearContext();
+    store.set('context-owner', owner);
+  }
+
+  function cancelMemoryReview() {
+    memoryRevision += 1;
+    memoryQueue.length = 0;
+    memoryAbort?.abort();
+  }
+
+  function startMemoryReview() {
+    if (memoryTask || !memoryQueue.length || shutdown.signal.aborted) return;
+    memoryAbort = new AbortController();
+    const batchSignal = AbortSignal.any([shutdown.signal, memoryAbort.signal]);
+    memoryTask = (async () => {
+      while (memoryQueue.length && !batchSignal.aborted) {
+        const { text, owner, key, settings } = memoryQueue.shift();
+        const signal = AbortSignal.any([batchSignal, AbortSignal.timeout(15_000)]);
+        try {
+          const candidate = await reviewMemory(text, (messages, abort) => generateReply(key, messages, abort, settings), signal);
+          if (candidate && !signal.aborted && memorySince && !paused && owner === memoryOwner()) {
+            store.addAutomaticMemory(owner, candidate);
+          }
+        } catch {
+          // Memory screening is best effort and never changes the reply result.
+        }
+      }
+    })().finally(() => {
+      memoryTask = undefined;
+      memoryAbort = undefined;
+      startMemoryReview();
+    });
+  }
+
+  function inputFor(text, before = Number.MAX_SAFE_INTEGER, persona = rolePreset(roles.activeId), includeHistory = true) {
     let remaining = HISTORY_CHARACTERS;
     const recent = [];
     if (includeHistory) {
@@ -162,14 +276,17 @@ export async function createCompanionService({ dataDir, demo = false }) {
 
     remaining = MEMORY_CHARACTERS;
     const enabledMemories = [];
-    for (const memory of store.memories()) {
+    const memories = store.memories(memoryOwner());
+    const ordered = [...memories.filter(({ source }) => source === 'manual'), ...memories.filter(({ source }) => source === 'automatic')];
+    for (const memory of ordered) {
       if (!memory.enabled) continue;
       remaining -= memory.text.length;
       if (remaining < 0) break;
       enabledMemories.push(memory.text);
     }
     const instructions = [SYSTEM_PROMPT, `角色定位：${persona.identity}`, `说话语气：${persona.tone}`];
-    if (enabledMemories.length) instructions.push(`用户手动启用的记忆是聊天背景：${JSON.stringify(enabledMemories)}`);
+    if (persona.traits) instructions.push(`角色特质：${persona.traits}`);
+    if (enabledMemories.length) instructions.push(`已启用的本机记忆是聊天背景：${JSON.stringify(enabledMemories)}`);
     return [{ role: 'system', content: instructions.join('\n') }, ...recent, { role: 'user', content: text }];
   }
 
@@ -181,8 +298,13 @@ export async function createCompanionService({ dataDir, demo = false }) {
   async function replyTo({ id, entry, transport }) {
     const startedAt = Date.now();
     if (paused || shutdown.signal.aborted) return;
-    const persona = { ...role };
+    const persona = rolePreset(roles.activeId);
     if (!store.beginReply(id, persona, startedAt)) return;
+    const owner = memoryOwner();
+    const key = apiKey;
+    const settings = provider;
+    const captureRevision = memoryRevision;
+    let modelReply = false;
 
     generationAbort = new AbortController();
     const signal = AbortSignal.any([shutdown.signal, generationAbort.signal]);
@@ -200,7 +322,8 @@ export async function createCompanionService({ dataDir, demo = false }) {
         store.complete(id, 'failed', '请先配置服务商 API 密钥。', startedAt);
         return;
       } else {
-        reply = await generateReply(apiKey, inputFor(entry.text, id, persona), signal, provider);
+        reply = await generateReply(key, inputFor(entry.text, id, persona), signal, settings);
+        modelReply = true;
       }
     } catch (error) {
       if (!signal.aborted) store.complete(id, 'failed', providerError(error), startedAt);
@@ -210,24 +333,38 @@ export async function createCompanionService({ dataDir, demo = false }) {
     }
 
     if (paused || signal.aborted) return;
-    await sendReply({ id, entry, transport }, reply, startedAt);
+    const sent = await sendReply({ id, entry, transport }, reply, startedAt);
+    const timestamp = Number(entry.message?.create_time_ms);
+    if (sent && modelReply && !paused && !bindingTask && !shutdown.signal.aborted &&
+        owner && owner === memoryOwner() && captureRevision === memoryRevision && memorySince &&
+        entry.stableId && Number.isSafeInteger(timestamp) && timestamp >= memorySince &&
+        timestamp <= startedAt + 30_000 && memoryQueue.length < 4 && canReviewMemory(entry.text)) {
+      memoryQueue.push({ text: entry.text, owner, key, settings });
+      startMemoryReview();
+    }
   }
 
   function expireSession(error) {
     connection = { status: 'expired', error: weChatError(error) };
     pollAbort?.abort();
+    generationAbort?.abort();
+    cancelMemoryReview();
     agent.cancel();
     queue.length = 0;
     store.interruptPending();
   }
 
-  async function sendReply({ id, entry, transport }, reply, startedAt) {
-    const outgoingId = `wechat-companion-${randomUUID()}`;
-    if (!store.beginSend(id, reply, outgoingId, Date.now())) return;
+  async function sendReply({ id, entry, transport }, reply, startedAt, signal = shutdown.signal) {
+    const media = typeof reply !== 'string';
+    const outgoingId = `wechat-companion-${media ? entry.stableId.slice(0, 32) : randomUUID()}`;
+    const label = media ? `[附件] ${reply.name}（${reply.bytes.length} 字节）` : reply;
+    if (!store.beginSend(id, label, outgoingId, Date.now())) return;
     try {
-      if (demo) await delay(150, undefined, { signal: shutdown.signal });
-      else await transport.reply(entry.message, reply, shutdown.signal, outgoingId);
+      if (demo) await delay(150, undefined, { signal });
+      else if (media) await transport.replyAttachment(entry.message, reply, signal, outgoingId);
+      else await transport.reply(entry.message, reply, signal, outgoingId);
       store.complete(id, 'accepted', null, startedAt);
+      return true;
     } catch (error) {
       store.complete(id, sendResultUnknown(error) ? 'unknown' : 'failed', weChatError(error), startedAt);
       if (error.sessionExpired) expireSession(error);
@@ -248,9 +385,10 @@ export async function createCompanionService({ dataDir, demo = false }) {
         if (error.sessionExpired) expireSession(error);
       }
     };
+    const deliver = (file, signal) => sendReply(item, file, startedAt, signal);
     const reply = demo ? '演示模式不会读写项目。请在正式模式的「项目」页登记目录。'
-      : await agent.command(item, acknowledge, ask);
-    if (!paused && !shutdown.signal.aborted) await sendReply(item, reply, startedAt);
+      : await agent.command(item, acknowledge, ask, deliver);
+    if (reply && !paused && !shutdown.signal.aborted) await sendReply(item, reply, startedAt);
   }
 
   function startDrain() {
@@ -269,9 +407,9 @@ export async function createCompanionService({ dataDir, demo = false }) {
 
   function receiveEntries(entries, transport, checkpoint) {
     const inserted = store.ingest(entries, checkpoint);
-    if (paused) return;
+    if (paused) return inserted.length;
     for (const item of inserted) {
-      if (!/^[/／](项目|任务|状态|取消)/u.test(item.entry.text)) {
+      if (!item.entry.attachments?.length && !/^[/／](项目|任务|诊断|历史|状态|结果|继续|取件|预览|取消)/u.test(item.entry.text)) {
         queue.push({ ...item, transport });
         continue;
       }
@@ -282,22 +420,20 @@ export async function createCompanionService({ dataDir, demo = false }) {
       projectReplies.add(pending);
     }
     startDrain();
+    return inserted.length;
   }
 
   async function pollForMessages(boundAccount, signal) {
     const transport = createWeChat(boundAccount);
     const cursorKey = `cursor-${digest(boundAccount.token)}`;
     let cursor = store.get(cursorKey) ?? boundAccount.cursor ?? '';
-    let started = false;
+    // The lifecycle notification is advisory. A failed notification must not block getupdates.
+    const started = await transport.notifyStart(signal).then(() => true, () => false);
+    if (started && !signal.aborted) connection = { status: 'online', error: null };
     try {
       while (!signal.aborted) {
         let batch;
         try {
-          if (!started) {
-            await transport.notifyStart(signal);
-            started = true;
-            connection = { status: 'online', error: null };
-          }
           batch = await transport.poll(cursor, signal);
           if (!signal.aborted) connection = { status: 'online', error: null };
         } catch (error) {
@@ -315,21 +451,24 @@ export async function createCompanionService({ dataDir, demo = false }) {
         const entries = [];
         for (const message of Array.isArray(batch.msgs) ? batch.msgs : []) {
           if (typeof message !== 'object' || !message) continue;
-          const text = messageText(message, boundAccount.ownerId);
+          const attachments = messageAttachments(message, boundAccount.ownerId);
+          const text = attachments.length ? '[项目附件]' : messageText(message, boundAccount.ownerId);
           if (!text) continue;
           const stableId = stableMessageKey(message);
           entries.push({
             eventKey: stableId || digest(JSON.stringify(message)),
             stableId,
+            attachments,
             text,
             status: paused ? 'paused' : 'received',
             timestamp: messageTimestamp(message),
             message,
           });
         }
-        const next = typeof batch.get_updates_buf === 'string' ? batch.get_updates_buf : cursor;
-        receiveEntries(entries, transport, next === cursor ? undefined : { key: cursorKey, value: next });
-        if (!entries.length && next === cursor) await delay(250, undefined, { signal }).catch(() => {});
+        entries.sort((a, b) => a.timestamp - b.timestamp);
+        const next = typeof batch.get_updates_buf === 'string' && batch.get_updates_buf ? batch.get_updates_buf : cursor;
+        const inserted = receiveEntries(entries, transport, next === cursor ? undefined : { key: cursorKey, value: next });
+        if (!inserted && next === cursor) await delay(250, undefined, { signal }).catch(() => {});
         cursor = next;
       }
     } finally {
@@ -372,6 +511,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
     binding = { status: 'waiting', qr: null, error: null };
     pollAbort?.abort();
     generationAbort?.abort();
+    cancelMemoryReview();
     agent.cancel();
     queue.length = 0;
     store.interruptPending();
@@ -386,9 +526,9 @@ export async function createCompanionService({ dataDir, demo = false }) {
       }, signal, askPin);
       signal.throwIfAborted();
       await savePrivateFile(accountFile, JSON.stringify({ ...credentials, cursor: '' }));
-      if (account && account.ownerId !== credentials.ownerId) clearContext();
       account = { ...credentials, cursor: '' };
-      agent.bind(account);
+      memorySince = Number(store.get(memorySetting()) ?? '0');
+      bindOwner();
       didBind = true;
       binding = { status: 'success', qr: null, error: null };
     } catch (error) {
@@ -412,7 +552,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
       const timestamp = Date.now() - (rows.length - index) * 45000;
       const [saved] = store.ingest([{ eventKey: `demo-seed-${index}`, text, status: 'received', timestamp }]);
       if (!saved) continue;
-      store.beginReply(saved.id, role, timestamp);
+      store.beginReply(saved.id, rolePreset(roles.activeId), timestamp);
       store.beginSend(saved.id, reply, `demo-send-${index}`, timestamp);
       store.complete(saved.id, 'accepted', null, Date.now() - 780);
     }
@@ -445,21 +585,34 @@ export async function createCompanionService({ dataDir, demo = false }) {
     } catch {
       connection = { status: 'expired', error: '本机微信绑定无法读取。请检查后重新连接。' };
     }
-    if (account) agent.bind(account);
-    startPoll();
+    if (account) bindOwner();
   }
+  memorySince = Number(store.get(memorySetting()) ?? '0');
+  if (!demo) {
+    social.setPaused(paused);
+    social.start();
+  }
+  startPoll();
 
   return {
     getState() {
+      const { identity, tone, traits } = rolePreset(roles.activeId);
       return {
-        mode: demo ? 'demo' : 'live', paused, connection, binding, role,
+        mode: demo ? 'demo' : 'live', paused, connection, binding, role: { identity, tone, traits },
+        activeRoleId: roles.activeId, rolePresets: roles.presets,
         apiConfigured: demo || Boolean(apiKey), apiModel: provider.model, provider,
         ...agent.state(),
-        messages: store.messages(), memories: store.memories(),
+        social: social.state(),
+        messages: store.messages(), memories: store.memories(memoryOwner()), autoMemoryEnabled: Boolean(memorySince),
       };
     },
     getHistory(before) {
       return store.messages(requireId(before));
+    },
+    async setSocial(value) {
+      if (demo) throw userError('演示模式不会连接本地微信服务。', 409);
+      if (value.enabled && !apiKey) throw userError('请先配置模型服务商。', 409);
+      await social.setConfig(value);
     },
     addProject(value) {
       if (bindingTask || connection.status === 'expired') throw userError('请先完成微信绑定。', 409);
@@ -476,33 +629,51 @@ export async function createCompanionService({ dataDir, demo = false }) {
       store.set('paused', String(value));
       if (paused && !value) agent.resume();
       paused = value;
+      if (!demo) social.setPaused(paused);
       if (paused) {
         agent.cancel();
         queue.length = 0;
         store.pausePending();
         generationAbort?.abort();
+        cancelMemoryReview();
       }
     },
     setRole(value) {
-      const nextRole = validateRole(value);
-      store.set('role', JSON.stringify(nextRole));
-      role = nextRole;
+      const current = rolePreset(roles.activeId);
+      saveRolePreset({ id: current.id, name: current.name, identity: value?.identity,
+        tone: value?.tone, traits: value?.traits ?? current.traits });
+    },
+    saveRolePreset,
+    activateRolePreset(id) {
+      const preset = rolePreset(id);
+      if (preset.id !== roles.activeId) storeRoles({ ...roles, activeId: preset.id });
     },
     addMemory({ text } = {}) {
-      store.addMemory(requireText(text, '记忆内容', 600));
+      store.addMemory(requireText(text, '记忆内容', 600), memoryOwner());
+    },
+    setAutoMemory(enabled) {
+      if (typeof enabled !== 'boolean') throw userError('自动记录状态无效。');
+      if (!demo && !account) throw userError('请先绑定微信，再开启自动记录。', 409);
+      if (enabled === Boolean(memorySince)) return;
+      const next = enabled ? Date.now() : 0;
+      store.set(memorySetting(), String(next));
+      memorySince = next;
+      cancelMemoryReview();
     },
     updateMemory(id, { text, enabled } = {}) {
       if (typeof enabled !== 'boolean') throw userError('记忆启用状态无效。');
-      store.updateMemory(requireId(id), requireText(text, '记忆内容', 600), enabled);
+      store.updateMemory(requireId(id), requireText(text, '记忆内容', 600), enabled, memoryOwner());
     },
     deleteMemory(id) {
-      store.deleteMemory(requireId(id));
+      store.deleteMemory(requireId(id), memoryOwner());
     },
     deleteHistory() {
       if (store.hasSending()) throw userError('正在向微信发送回复，请稍后清空历史。', 409);
       agent.clearHistory();
+      social.clearContext();
       queue.length = 0;
       generationAbort?.abort();
+      cancelMemoryReview();
       store.deleteHistory();
     },
     clearContext() {
@@ -516,6 +687,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
       savingProvider = true;
       try {
         await savePrivateFile(providerFile, `${JSON.stringify({ ...nextProvider, key })}\n`);
+        cancelMemoryReview();
         provider = nextProvider;
         apiKey = key;
       } finally {
@@ -550,7 +722,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
     },
     async testReply(value, draftRole) {
       const text = requireText(value, '试聊内容', MAX_INPUT);
-      const persona = draftRole === undefined ? role : validateRole(draftRole);
+      const persona = draftRole === undefined ? rolePreset(roles.activeId) : validateRole(draftRole);
       if (demo) return `角色「${persona.identity}」：我在听。你想从哪里说起？（模拟试聊）`;
       if (!apiKey) throw userError('请先配置服务商 API 密钥。', 409);
       try {
@@ -571,10 +743,11 @@ export async function createCompanionService({ dataDir, demo = false }) {
         pollAbort?.abort();
         bindingAbort?.abort();
         generationAbort?.abort();
+        cancelMemoryReview();
         agent.cancel();
         queue.length = 0;
         store.interruptPending();
-        await Promise.allSettled([pollTask, bindingTask, drainTask, ...projectReplies]);
+        await Promise.allSettled([pollTask, bindingTask, drainTask, memoryTask, social.stop(), ...projectReplies]);
         store.close();
       })();
       return closing;

@@ -1,8 +1,14 @@
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 const MESSAGE_FIELDS = `id, text, reply, status, role_identity AS roleIdentity,
-  role_tone AS roleTone, created_at AS createdAt, updated_at AS updatedAt,
+  role_tone AS roleTone, role_traits AS roleTraits, created_at AS createdAt, updated_at AS updatedAt,
   elapsed_ms AS elapsedMs, error`;
+
+function memoryFingerprint(text) {
+  const normalized = text.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]+/gu, '');
+  return normalized ? createHash('sha256').update(normalized).digest('hex') : null;
+}
 
 export function openHistoryStore(file) {
   const db = new DatabaseSync(file);
@@ -16,15 +22,48 @@ export function openHistoryStore(file) {
     ) STRICT;
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
-      reply TEXT, status TEXT NOT NULL, role_identity TEXT, role_tone TEXT,
+      reply TEXT, status TEXT NOT NULL, role_identity TEXT, role_tone TEXT, role_traits TEXT,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
       elapsed_ms INTEGER, error TEXT, outgoing_id TEXT
     ) STRICT;
     CREATE TABLE IF NOT EXISTS memories (
       id INTEGER PRIMARY KEY, text TEXT NOT NULL,
-      enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL
+      enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL,
+      manual_owner TEXT, auto_owner TEXT, auto_fingerprint TEXT, category TEXT, auto_user_modified INTEGER
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS forgotten_automatic_memories (
+      owner TEXT NOT NULL, fingerprint TEXT NOT NULL,
+      PRIMARY KEY (owner, fingerprint)
     ) STRICT;
   `);
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(({ name }) => name === 'role_traits')) {
+    db.exec('ALTER TABLE messages ADD COLUMN role_traits TEXT');
+  }
+
+  function writeTransaction(action) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  writeTransaction(() => {
+    const columns = new Set(db.prepare('PRAGMA table_info(memories)').all().map(({ name }) => name));
+    for (const [name, type] of [
+      ['manual_owner', 'TEXT'], ['auto_owner', 'TEXT'], ['auto_fingerprint', 'TEXT'], ['category', 'TEXT'], ['auto_user_modified', 'INTEGER'],
+    ]) {
+      if (!columns.has(name)) db.exec(`ALTER TABLE memories ADD COLUMN ${name} ${type}`);
+    }
+    if (!columns.has('manual_owner')) {
+      db.exec(`UPDATE memories SET manual_owner = (SELECT value FROM settings WHERE key = 'context-owner')
+        WHERE auto_owner IS NULL`);
+    }
+  });
 
   const setSetting = db.prepare(`
     INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value
@@ -35,6 +74,15 @@ export function openHistoryStore(file) {
   const pageMessages = db.prepare(`
     SELECT ${MESSAGE_FIELDS} FROM messages WHERE id < ? ORDER BY id DESC LIMIT 100
   `);
+  const visibleMemories = db.prepare(`
+    SELECT id,text,enabled,created_at AS createdAt,category,auto_fingerprint AS fingerprint,
+      CASE WHEN auto_owner IS NULL THEN 'manual' ELSE 'automatic' END AS source
+    FROM memories WHERE COALESCE(auto_owner, manual_owner) IS ? ORDER BY id DESC
+  `);
+  const forgottenMemory = db.prepare(`SELECT 1 FROM forgotten_automatic_memories
+    WHERE owner = ? AND fingerprint = ?`);
+  const rememberDeletion = db.prepare(`INSERT OR IGNORE INTO forgotten_automatic_memories
+    (owner, fingerprint) VALUES (?, ?)`);
 
   function updatePending(status, error, timestamp = Date.now()) {
     db.prepare(`UPDATE messages SET status = ?, error = ?, updated_at = ?
@@ -85,10 +133,10 @@ export function openHistoryStore(file) {
         WHERE id > ? AND id < ? AND status = 'accepted' AND role_tone IS NOT NULL
         ORDER BY id DESC LIMIT 6`).all(after, before);
     },
-    beginReply(id, { identity, tone }, timestamp) {
+    beginReply(id, { identity, tone, traits }, timestamp) {
       return db.prepare(`UPDATE messages SET status = 'generating', role_identity = ?,
-        role_tone = ?, updated_at = ? WHERE id = ? AND status = 'received'`)
-        .run(identity, tone, timestamp, id).changes > 0;
+        role_tone = ?, role_traits = ?, updated_at = ? WHERE id = ? AND status = 'received'`)
+        .run(identity, tone, traits || null, timestamp, id).changes > 0;
     },
     beginSend(id, reply, outgoingId, timestamp) {
       return db.prepare(`UPDATE messages SET status = 'sending', reply = ?,
@@ -113,22 +161,53 @@ export function openHistoryStore(file) {
     deleteHistory() {
       db.prepare('DELETE FROM messages').run();
     },
-    memories() {
-      return db.prepare(`SELECT id,text,enabled,created_at AS createdAt FROM memories ORDER BY id DESC`)
-        .all().map((row) => ({ ...row, enabled: Boolean(row.enabled) }));
+    memories(ownerHash = null) {
+      return visibleMemories.all(ownerHash)
+        .map(({ fingerprint, ...row }) => ({ ...row, enabled: Boolean(row.enabled) }));
     },
-    addMemory(text) {
-      db.prepare('INSERT INTO memories(text,created_at) VALUES (?,?)').run(text, Date.now());
+    bindMemoryOwner(ownerHash, previousOwnerHash) {
+      db.prepare(`UPDATE memories SET manual_owner = ? WHERE manual_owner IS NULL AND auto_owner IS NULL`)
+        .run(previousOwnerHash ?? ownerHash);
     },
-    updateMemory(id, text, enabled) {
-      if (!db.prepare('UPDATE memories SET text = ?, enabled = ? WHERE id = ?').run(text, Number(enabled), id).changes) {
+    addMemory(text, ownerHash = null) {
+      db.prepare('INSERT INTO memories(text,created_at,manual_owner) VALUES (?,?,?)').run(text, Date.now(), ownerHash);
+    },
+    addAutomaticMemory(ownerHash, { text, category, enabled = true }) {
+      const fingerprint = memoryFingerprint(text);
+      if (!ownerHash || !fingerprint) return false;
+      return writeTransaction(() => {
+        if (forgottenMemory.get(ownerHash, fingerprint)) return false;
+        if (visibleMemories.all(ownerHash).some((row) =>
+          row.fingerprint === fingerprint || memoryFingerprint(row.text) === fingerprint)) return false;
+        if (category === 'address' && enabled) {
+          db.prepare(`UPDATE memories SET enabled = 0 WHERE auto_owner = ? AND category = 'address'
+            AND auto_user_modified IS NULL AND enabled = 1`).run(ownerHash);
+        }
+        db.prepare(`INSERT INTO memories(text, enabled, created_at, auto_owner, auto_fingerprint, category)
+          VALUES (?,?,?,?,?,?)`).run(text, Number(enabled), Date.now(), ownerHash, fingerprint, category ?? null);
+        return true;
+      });
+    },
+    updateMemory(id, text, enabled, ownerHash = null) {
+      if (!db.prepare(`UPDATE memories SET text = ?, enabled = ?,
+        auto_user_modified = CASE WHEN auto_owner IS NOT NULL THEN 1 END
+        WHERE id = ? AND COALESCE(auto_owner, manual_owner) IS ?`).run(text, Number(enabled), id, ownerHash).changes) {
         throw Object.assign(new Error('找不到这条记忆。'), { status: 404 });
       }
     },
-    deleteMemory(id) {
-      if (!db.prepare('DELETE FROM memories WHERE id = ?').run(id).changes) {
-        throw Object.assign(new Error('找不到这条记忆。'), { status: 404 });
-      }
+    deleteMemory(id, ownerHash = null) {
+      writeTransaction(() => {
+        const memory = db.prepare(`DELETE FROM memories WHERE id = ? AND COALESCE(auto_owner, manual_owner) IS ?
+          RETURNING text, auto_fingerprint AS fingerprint`).get(id, ownerHash);
+        if (!memory) throw Object.assign(new Error('找不到这条记忆。'), { status: 404 });
+        if (memory.fingerprint) {
+          rememberDeletion.run(ownerHash, memory.fingerprint);
+          const editedFingerprint = memoryFingerprint(memory.text);
+          if (editedFingerprint && editedFingerprint !== memory.fingerprint) {
+            rememberDeletion.run(ownerHash, editedFingerprint);
+          }
+        }
+      });
     },
     close() {
       db.close();

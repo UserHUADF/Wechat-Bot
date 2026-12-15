@@ -85,8 +85,9 @@ export async function checkProject(root, kind, signal) {
         : output.slice(-4000);
       return '测试失败。\n' + detail;
     }
-    if (!/^# pass [1-9]\d*$/m.test(summary)) return '隔离测试未执行。没有实际通过的测试，请添加 Node 内置测试。';
-    return '测试通过（只读快照）。\n' + output.slice(-4000);
+    const passed = summary.match(/^# pass ([1-9]\d*)$/m)?.[1];
+    if (!passed) return '隔离测试未执行。没有实际通过的测试，请添加 Node 内置测试。';
+    return `测试通过（只读快照，${passed} 项通过）。\n` + output.slice(-4000);
   } catch {
     signal?.throwIfAborted();
     return '隔离测试未执行。请检查目录及快照上限（1500 项、16 MiB）。';

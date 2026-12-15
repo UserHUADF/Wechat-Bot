@@ -4,6 +4,10 @@ const agentLabels = {
   running: '执行中', cancelling: '正在取消', finished: '已结束',
   failed: '失败', cancelled: '已取消', interrupted: '已中断',
 };
+const socialLabels = {
+  disabled: '已关闭', connecting: '连接中', online: '已连接', paused: '已暂停',
+  disconnected: '已断开', error: '连接失败',
+};
 const connectionLabels = {
   unbound: '微信未绑定', connecting: '正在连接微信', online: '微信已连接',
   disconnected: '微信连接中断', expired: '微信绑定已失效',
@@ -13,11 +17,18 @@ const statusLabels = {
   accepted: '微信接口已接收', failed: '失败', unknown: '发送结果未知',
   paused: '暂停期间收到', interrupted: '回复中断',
 };
+const memoryCategoryLabels = { address: '称呼', preference: '偏好', boundary: '沟通边界', habit: '长期习惯', goal: '长期目标' };
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const calendar = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
 const svgNS = 'http://www.w3.org/2000/svg';
 const narrowLayout = matchMedia('(max-width: 820px)');
 const detailDialog = $('detail-dialog');
+const roleFields = {
+  name: $('role-name'),
+  identity: $('role-identity'),
+  tone: $('role-tone'),
+  traits: $('role-traits'),
+};
 const providerFields = {
   name: $('provider-name'),
   baseUrl: $('provider-base-url'),
@@ -33,10 +44,14 @@ let followLatest = true;
 let stopped = false;
 let refreshRequest;
 let online = true;
+let editingRoleId;
 let roleDirty = false;
+let roleBusy = false;
+let rolePresetSignature;
 let providerDirty = false;
 let providerRevision = 0;
 let providerQueryRevision = 0;
+let socialDirty = false;
 let editingMemoryId;
 let editingMemoryText = '';
 let messageSignature;
@@ -188,7 +203,8 @@ function renderControls() {
   $('connection-label').textContent = stopped ? '程序已停止' : !online ? '无法连接本机' : state ? connectionLabels[connectionState] || '微信状态未知' : '正在启动';
   $('connection-meta').textContent = state?.mode === 'demo' ? '模拟连接' : '微信 ClawBot';
   const paused = state?.paused === true;
-  const active = state && (state.mode === 'demo' || (connectionState === 'online' && state.apiConfigured));
+  const hubOnly = connectionState !== 'online' && state?.social?.status === 'online';
+  const active = state && (state.mode === 'demo' || ((connectionState === 'online' || hubOnly) && state.apiConfigured));
   let mode = '等待就绪';
   let modeState = 'waiting';
   if (stopped) {
@@ -198,7 +214,7 @@ function renderControls() {
     mode = '已暂停回复';
     modeState = 'paused';
   } else if (active && online) {
-    mode = state.agentTask?.status === 'running' ? '任务执行中' : '自动回复中';
+    mode = state.agentTask?.status === 'running' ? '任务执行中' : hubOnly ? 'Hub 回复中' : '自动回复中';
     modeState = 'active';
   }
   if ($('mode-label').textContent !== mode) $('mode-label').textContent = mode;
@@ -218,9 +234,15 @@ function renderControls() {
   const trialReady = state && (state.mode === 'demo' || state.apiConfigured);
   $('test-submit').disabled = !trialReady || !online || stopped || $('test-submit').dataset.busy === 'true';
   $('test-hint').textContent = state && !trialReady ? '请先在接入设置配置模型服务商。' : '';
-  for (const id of ['query-models', 'save-provider', 'project-add', 'agent-cancel']) {
+  renderRoleControls();
+  renderAutoMemoryControl();
+  for (const id of ['query-models', 'save-provider', 'project-add', 'detail-cancel']) {
     $(id).disabled = !state || !online || stopped || $(id).dataset.busy === 'true';
   }
+  const socialBusy = $('social-save').dataset.busy || $('social-disable').dataset.busy;
+  $('social-save').disabled = $('social-disable').disabled = !online || stopped || Boolean(socialBusy);
+  const cancel = $('agent-cancel');
+  if (cancel) cancel.disabled = !online || stopped || cancel.dataset.busy === 'true';
 }
 
 function chatMessages() {
@@ -249,7 +271,11 @@ function selectMessage(id, trigger) {
 }
 
 function isProjectCommand(message) {
-  return /^[/／](项目|任务|状态|取消)/u.test(message.text);
+  return message.text === '[项目附件]' || /^[/／](项目|任务|诊断|历史|状态|结果|继续|取件|预览|取消)/u.test(message.text);
+}
+
+function agentTasks() {
+  return state?.agentTasks ?? (state?.agentTask ? [state.agentTask] : []);
 }
 
 function messageRow(message, outgoing) {
@@ -262,7 +288,10 @@ function messageRow(message, outgoing) {
   const content = node('div', 'message-content');
   const meta = node('div', 'message-meta');
   meta.append(node('strong', '', outgoing ? (isProject ? '项目助手' : '陪聊') : '我'), node('span', '', timeLabel(outgoing ? message.updatedAt : message.createdAt)));
-  const messageText = outgoing ? message.reply || statusLabels[message.status] || '等待回复' : message.text;
+  const current = state.agentTask;
+  const live = current?.id === message.id && ['running', 'cancelling'].includes(current.status);
+  const pending = live ? `#${current.id} · ${current.progress || agentLabels[current.status]}` : statusLabels[message.status];
+  const messageText = outgoing ? message.reply || pending || '等待回复' : message.text;
   const bubble = node('button', outgoing && !message.reply ? 'bubble placeholder-bubble' : 'bubble', messageText);
   bubble.type = 'button';
   bubble.dataset.id = message.id;
@@ -282,7 +311,8 @@ function messageRow(message, outgoing) {
 }
 
 function renderMessageDetail(message) {
-  const signature = JSON.stringify(message || null);
+  const linked = message && agentTasks().find((item) => item.id === message.id);
+  const signature = JSON.stringify([message, linked]);
   if (signature === detailSignature) return;
   detailSignature = signature;
   $('detail-empty').hidden = Boolean(message);
@@ -295,8 +325,15 @@ function renderMessageDetail(message) {
   $('detail-latency').textContent = displayLatency(message.elapsedMs);
   $('detail-role').textContent = message.roleIdentity || '—';
   $('remember-message').hidden = isProjectCommand(message);
+  $('detail-task').hidden = !linked;
+  if (linked) {
+    $('detail-progress').textContent = `#${linked.id} · ${linked.project} · ${agentLabels[linked.status]}\n${linked.progress || ''}`;
+    $('detail-cancel').hidden = linked.status !== 'running' || state.mode === 'demo';
+  }
   $('detail-tone-row').hidden = !message.roleTone;
   $('detail-tone').textContent = message.roleTone || '';
+  $('detail-traits-row').hidden = !message.roleTraits;
+  $('detail-traits').textContent = message.roleTraits || '';
   $('detail-error-row').hidden = !message.error;
   $('detail-error').textContent = message.error || '';
 }
@@ -317,7 +354,7 @@ function renderConversation(prependOlder = false) {
   const oldestId = messages[0]?.id;
   $('older-control').hidden = !(oldestId > 1 && oldestId !== noEarlierThan);
   renderMessageDetail(messages.find((message) => message.id === selectedId));
-  const signature = JSON.stringify(messages);
+  const signature = JSON.stringify([messages, state?.agentTask?.id, state?.agentTask?.status, state?.agentTask?.progress]);
   if (signature === messageSignature) return;
   const firstRender = messageSignature === undefined;
   messageSignature = signature;
@@ -353,12 +390,128 @@ function renderConversation(prependOlder = false) {
   }
 }
 
+function renderRoleControls() {
+  const writable = Boolean(state?.rolePresets) && online && !stopped && !roleBusy;
+  $('role-add').disabled = !writable;
+  $('role-save').disabled = !writable;
+  for (const control of $('role-preset-list').querySelectorAll('button')) {
+    control.disabled = roleBusy || (!writable && control.hasAttribute('data-role-use'));
+  }
+}
+
+async function updateRoles(control, action, successText) {
+  if (roleBusy) return false;
+  roleBusy = true;
+  renderRoleControls();
+  try {
+    return await task(control, async () => {
+      await action();
+      await refresh(true);
+    }, successText);
+  } finally {
+    roleBusy = false;
+    renderRoleControls();
+  }
+}
+
+async function editRole(id) {
+  if (id !== editingRoleId) {
+    if (roleDirty && !await confirmAction({
+      title: '放弃当前修改？', text: '打开另一个角色会清空尚未保存的内容。', label: '放弃修改',
+    })) return;
+    editingRoleId = id;
+    roleDirty = false;
+    $('test-answer').hidden = true;
+    renderRole();
+  }
+  roleFields.name.focus();
+}
+
 function renderRole() {
-  if (!state || roleDirty) return;
-  const identity = state.role?.identity || '';
-  const tone = state.role?.tone || '';
-  if ($('role-identity').value !== identity) $('role-identity').value = identity;
-  if ($('role-tone').value !== tone) $('role-tone').value = tone;
+  if (!state?.rolePresets) return;
+  const { rolePresets, activeRoleId } = state;
+  if (editingRoleId === undefined) editingRoleId = activeRoleId;
+  const preset = rolePresets.find((item) => item.id === editingRoleId);
+  if (!roleDirty) {
+    for (const [key, field] of Object.entries(roleFields)) {
+      const value = preset?.[key] ?? '';
+      if (field.value !== value) field.value = value;
+    }
+  }
+  const hint = roleDirty ? '修改待保存。' : editingRoleId === activeRoleId
+    ? '此角色用于接下来的微信回复。' : '保存后，可在预设中点「使用」。';
+  if ($('role-save-state').textContent !== hint) $('role-save-state').textContent = hint;
+
+  const signature = JSON.stringify([activeRoleId, editingRoleId, rolePresets.map(({ id, name, identity }) => [id, name, identity])]);
+  if (signature === rolePresetSignature) return;
+  rolePresetSignature = signature;
+  const cards = rolePresets.map(({ id, name, identity }) => {
+    const card = node('li', 'role-preset');
+    const active = id === activeRoleId;
+    card.dataset.active = active;
+    const top = node('div', 'role-preset-top');
+    top.append(node('strong', '', name));
+    if (active) {
+      const tag = node('span', 'status-pill');
+      setStatus(tag, '当前使用', 'online');
+      top.append(tag);
+    }
+    const actions = node('div', 'role-preset-actions');
+    const edit = button('编辑', 'button-undecorated');
+    edit.setAttribute('aria-label', `编辑 ${name}`);
+    edit.setAttribute('aria-pressed', String(id === editingRoleId));
+    edit.dataset.roleEdit = id;
+    edit.addEventListener('click', () => editRole(id));
+    actions.append(edit);
+    if (!active) {
+      const use = button('使用');
+      use.setAttribute('aria-label', `使用 ${name}`);
+      use.dataset.roleUse = '';
+      use.addEventListener('click', async () => {
+        const focused = document.activeElement === use;
+        const changed = await updateRoles(use, async () => {
+          await api('/api/roles/activate', { id });
+          if (!roleDirty && editingRoleId !== null && editingRoleId !== id) {
+            editingRoleId = id;
+            $('test-answer').hidden = true;
+          }
+        }, '已切换角色');
+        if (changed && focused && activeView === 'role' && document.activeElement === document.body) {
+          [...$('role-preset-list').querySelectorAll('[data-role-edit]')]
+            .find((control) => control.dataset.roleEdit === id)?.focus({ preventScroll: true });
+        }
+      });
+      actions.append(use);
+    }
+    const info = node('div');
+    info.append(top, node('p', '', identity));
+    card.append(info, actions);
+    return card;
+  });
+  $('role-preset-list').replaceChildren(...cards);
+  renderRoleControls();
+}
+
+function renderAutoMemoryControl() {
+  const available = typeof state?.autoMemoryEnabled === 'boolean';
+  const enabled = state?.autoMemoryEnabled === true;
+  const control = $('auto-memory-switch');
+  const label = enabled ? '已开启' : '已关闭';
+  $('auto-memory-panel').hidden = !available;
+  control.disabled = !available || !online || stopped || control.dataset.busy === 'true';
+  control.setAttribute('aria-checked', String(enabled));
+  if ($('auto-memory-status').textContent !== label) $('auto-memory-status').textContent = label;
+}
+
+function memoryMeta(memory) {
+  const automatic = memory.source === 'automatic';
+  const source = node('span', 'status-pill', automatic ? '自动记录' : '手动添加');
+  if (automatic) source.dataset.state = 'online';
+  const category = automatic && Object.hasOwn(memoryCategoryLabels, memory.category) ? memoryCategoryLabels[memory.category] : '';
+  const used = memory.enabled ? '用于回复' : '已停用';
+  const meta = node('div', 'memory-item-meta memory-meta');
+  meta.append(source, node('span', '', [category, used, dateLabel(memory.createdAt)].filter(Boolean).join(' · ')));
+  return meta;
 }
 
 function editMemory(memory, row) {
@@ -375,7 +528,7 @@ function editMemory(memory, row) {
   const save = button('保存', 'button-primary');
   save.type = 'submit';
   actions.append(cancel, save);
-  form.append(input, actions);
+  form.append(memoryMeta(memory), input, actions);
   row.append(form);
 
   cancel.addEventListener('click', () => {
@@ -403,6 +556,8 @@ function renderMemories(focusEdit = false) {
   $('memory-empty').hidden = memories.length !== 0;
   $('memory-count').textContent = memories.length ? `${memories.length} 条` : '';
   const fragment = document.createDocumentFragment();
+  const list = $('memory-list');
+  const focusedEditor = list.querySelector('.memory-edit textarea:focus');
   let editInput;
   for (const memory of memories) {
     const row = node('article', 'memory-item');
@@ -412,8 +567,7 @@ function renderMemories(focusEdit = false) {
       continue;
     }
     const main = node('div', 'memory-item-main');
-    const used = memory.enabled ? '用于回复' : '已停用';
-    main.append(node('p', '', memory.text), node('div', 'memory-item-meta', dateLabel(memory.createdAt) ? `${used} · ${dateLabel(memory.createdAt)}` : used));
+    main.append(node('p', '', memory.text), memoryMeta(memory));
     const actions = node('div', 'memory-item-actions');
     const toggle = button(memory.enabled ? '停用' : '启用', 'button-undecorated');
     const edit = button('编辑', 'button-undecorated');
@@ -433,8 +587,13 @@ function renderMemories(focusEdit = false) {
     row.append(main, actions);
     fragment.append(row);
   }
-  $('memory-list').replaceChildren(fragment);
-  if (focusEdit && editInput) editInput.focus();
+  list.replaceChildren(fragment);
+  if (editInput && focusedEditor) {
+    editInput.focus({ preventScroll: true });
+    editInput.setSelectionRange(focusedEditor.selectionStart, focusedEditor.selectionEnd, focusedEditor.selectionDirection);
+  } else if (focusEdit) {
+    editInput?.focus();
+  }
 }
 
 function renderProjects() {
@@ -457,7 +616,7 @@ function renderProjects() {
     const remove = button('解除授权', 'button-undecorated button-danger');
     remove.setAttribute('aria-label', `解除「${name}」的授权`);
     remove.addEventListener('click', async () => {
-      if (await confirmAction({ title: '解除项目授权？', text: `微信将无法再对「${name}」发起任务。目录和文件会保留。`, label: '解除授权', danger: true })) {
+      if (await confirmAction({ title: '解除项目授权？', text: `微信将无法再对「${name}」发起任务。此项目的任务记录将清除，目录和文件会保留。`, label: '解除授权', danger: true })) {
         await mutate(remove, '/api/projects/remove', { name }, '项目授权已解除。');
       }
     });
@@ -467,21 +626,100 @@ function renderProjects() {
   $('project-list').replaceChildren(list);
 }
 
-function renderAgentTask() {
+function cancelAgentTask(control, id) {
   const current = state.agentTask;
-  const signature = JSON.stringify([current, state.mode]);
+  if (current?.id === id && current.status === 'running' && state.mode !== 'demo') {
+    mutate(control, '/api/agent/cancel', { id }, '已请求取消。已写入的文件会保留。');
+  }
+}
+
+function filterAgentTasks() {
+  const query = $('agent-search').value.trim().toLowerCase();
+  const rows = $('agent-list').children;
+  let count = 0;
+  for (const row of rows) {
+    row.hidden = /^#\d+$/.test(query) ? query !== '#' + row.dataset.id : !row.textContent.toLowerCase().includes(query);
+    if (!row.hidden) count++;
+  }
+  $('agent-count').textContent = query ? `${count} / ${rows.length}` : `${count} 条`;
+  $('agent-no-match').hidden = count > 0;
+}
+
+function renderAgentTask() {
+  const records = agentTasks();
+  const signature = JSON.stringify([records, state.mode]);
   if (signature === agentSignature) return;
   agentSignature = signature;
-  $('agent-empty').hidden = Boolean(current);
-  $('agent-task').hidden = !current;
-  setStatus($('agent-status'), agentLabels[current?.status] || '暂无任务', current?.status || 'idle');
-  if (!current) return;
-  $('agent-project').textContent = `${current.project} · #${current.id}`;
-  $('agent-cancel').hidden = current.status !== 'running' || state.mode === 'demo';
-  $('agent-request').textContent = current.request;
-  $('agent-progress').textContent = `${dateLabel(current.updatedAt)} ${timeLabel(current.updatedAt)}　${current.progress || ''}`;
-  $('agent-result').hidden = !current.result;
-  $('agent-result').textContent = current.result || '';
+  $('agent-empty').hidden = records.length > 0;
+  $('agent-task').hidden = !records.length;
+  if (!records.length) $('agent-search').value = '';
+  const list = $('agent-list');
+  const focused = list.contains(document.activeElement) ? document.activeElement.closest('details')?.id : null;
+  const cancelFocused = document.activeElement?.id === 'agent-cancel';
+  const rows = records.map((item, index) => {
+    const row = node('details', 'agent-row');
+    row.id = 'task-' + item.id;
+    row.dataset.id = item.id;
+    row.open = $(row.id)?.open ?? index === 0;
+    const summary = node('summary');
+    const status = node('span', 'status-pill');
+    setStatus(status, agentLabels[item.status], item.status);
+    const title = `#${item.id} · ${item.project}${item.readOnly ? ' · 只读诊断' : ''}${item.previousId ? ' · 续自 #' + item.previousId : ''}`;
+    summary.append(status, node('strong', '', title), node('span', 'agent-excerpt', item.request));
+    const request = node('p', 'agent-request', item.request);
+    const progress = node('p', 'hint', `${dateLabel(item.updatedAt)} ${timeLabel(item.updatedAt)}　${item.progress || ''}`);
+    const result = node('div', 'trial-reply', item.result);
+    result.hidden = !item.result;
+    row.append(summary, request, progress);
+    if (!index) {
+      status.id = 'agent-status';
+      request.id = 'agent-request';
+      progress.id = 'agent-progress';
+      result.id = 'agent-result';
+      const cancel = button('取消任务', 'button-secondary button-danger');
+      cancel.id = 'agent-cancel';
+      cancel.hidden = item.status !== 'running' || state.mode === 'demo';
+      cancel.addEventListener('click', () => cancelAgentTask(cancel, item.id));
+      row.append(cancel);
+    }
+    if (item.changes?.length) row.append(node('p', 'agent-note', '已改动 · ' + item.changes.join('、')));
+    if (item.testResult) row.append(node('p', 'agent-note', '检查 · ' + item.testResult));
+    row.append(result);
+    if (item.artifacts?.length) {
+      row.append(node('strong', 'agent-note', '可在微信取回的文件'));
+      item.artifacts.forEach(({ name, size }, i) => {
+        row.append(node('p', 'agent-note', `/取件 ${item.id} ${i + 1}　${name}（${size.toLocaleString()} 字节）`));
+      });
+    }
+    return row;
+  });
+  list.replaceChildren(...rows);
+  filterAgentTasks();
+  if (focused) {
+    const cancel = cancelFocused && $(focused)?.querySelector('button:not([hidden])');
+    (cancel || $(focused)?.querySelector('summary'))?.focus({ preventScroll: true });
+  }
+}
+
+function renderSocial() {
+  const { social } = state;
+  $('social-panel').hidden = state.mode === 'demo' || !social;
+  if ($('social-panel').hidden) return;
+  setStatus($('social-status'), socialLabels[social.status] || '已关闭', social.status === 'error' ? 'failed' : social.status);
+  $('social-error').hidden = !social.error;
+  $('social-error').textContent = social.error || '';
+  $('social-disable').hidden = !social.enabled;
+  $('social-save').textContent = social.enabled ? '保存配置' : '保存并启用';
+  if (!socialDirty) {
+    $('social-endpoint').value = social.endpoint;
+    $('social-account').value = social.accountId;
+    $('social-groups').value = social.groups.join('\n');
+    $('social-friends').value = social.friends.join('\n');
+  }
+  const reuse = social.tokenConfigured && $('social-endpoint').value.trim() === social.endpoint &&
+    $('social-account').value.trim() === social.accountId;
+  $('social-token').required = !reuse;
+  $('social-token').placeholder = reuse ? '已保存，留空沿用现有口令' : '请输入本机 Hub 口令';
 }
 
 function renderProviderKeyHint() {
@@ -549,6 +787,7 @@ function refresh(afterMutation = false) {
       renderRole();
       renderMemories();
       renderSettings();
+      renderSocial();
     }).catch(() => {
       if (refreshRequest !== pending || stopped) return;
       online = false;
@@ -624,25 +863,28 @@ $('remember-message').addEventListener('click', () => {
   if (message.text.length > input.maxLength) notify('已填入前 600 字，可以编辑后保存。');
 });
 
-for (const id of ['role-identity', 'role-tone']) {
-  $(id).addEventListener('input', () => {
+$('role-add').addEventListener('click', () => editRole(null));
+for (const field of Object.values(roleFields)) {
+  field.addEventListener('input', () => {
+    if (roleDirty) return;
     roleDirty = true;
     $('role-save-state').textContent = '修改待保存。';
   });
 }
 
 function readRole() {
-  return { identity: $('role-identity').value.trim(), tone: $('role-tone').value.trim() };
+  return Object.fromEntries(Object.entries(roleFields).map(([key, field]) => [key, field.value.trim()]));
 }
 
-$('role-form').addEventListener('submit', async (event) => {
+$('role-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const role = readRole();
-  if (!role.identity || !role.tone) { notify('请填写角色身份和语气。', 'error'); return; }
-  if (await mutate(event.submitter, '/api/role', role, '角色已保存')) {
+  if (!role.name || !role.identity || !role.tone) { notify('请填写预设名称、角色身份和语气。', 'error'); return; }
+  updateRoles(event.submitter, async () => {
+    const result = await api('/api/roles/save', { ...role, id: editingRoleId ?? undefined });
+    editingRoleId = result.id;
     roleDirty = JSON.stringify(readRole()) !== JSON.stringify(role);
-    if (!roleDirty) $('role-save-state').textContent = '已保存，下一条生成的回复会采用此设定。';
-  }
+  }, '角色已保存');
 });
 $('test-form').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -660,6 +902,15 @@ $('test-form').addEventListener('submit', (event) => {
       throw error;
     }
   });
+});
+$('auto-memory-switch').addEventListener('click', async (event) => {
+  const control = event.currentTarget;
+  const focused = document.activeElement === control;
+  const enabled = !state.autoMemoryEnabled;
+  await mutate(control, '/api/memory/auto', { enabled }, enabled ? '自动记忆已开启' : '自动记忆已关闭');
+  if (focused && activeView === 'memory' && !control.disabled && document.activeElement === document.body) {
+    control.focus({ preventScroll: true });
+  }
 });
 $('memory-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -694,10 +945,53 @@ $('project-form').addEventListener('submit', async (event) => {
     if (name === $('project-name').value.trim() && path === $('project-path').value) $('project-form').reset();
   }
 });
-$('agent-cancel').addEventListener('click', () => {
-  const current = state?.agentTask;
-  if (current?.status === 'running') mutate($('agent-cancel'), '/api/agent/cancel', { id: current.id }, '已请求取消。已写入的文件会保留。');
+$('agent-search').addEventListener('input', filterAgentTasks);
+$('detail-cancel').addEventListener('click', () => cancelAgentTask($('detail-cancel'), selectedId));
+$('detail-project').addEventListener('click', () => {
+  const row = $('task-' + selectedId);
+  if (!row) return;
+  setView('projects');
+  $('agent-search').value = '';
+  filterAgentTasks();
+  row.open = true;
+  row.querySelector('summary').focus();
+  row.scrollIntoView({ block: 'start' });
 });
+
+$('social-form').addEventListener('input', (event) => {
+  socialDirty = true;
+  if (['social-endpoint', 'social-account'].includes(event.target.id)) $('social-token').value = '';
+  renderSocial();
+});
+$('social-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!state.social || state.mode === 'demo') return;
+  const lines = (id) => $(id).value.split('\n').map((line) => line.trim()).filter(Boolean);
+  const settings = {
+    enabled: true, endpoint: $('social-endpoint').value.trim(), accountId: $('social-account').value.trim(),
+    token: $('social-token').value.trim(), groups: lines('social-groups'), friends: lines('social-friends'),
+  };
+  if (!settings.groups.length && !settings.friends.length) return notify('请至少填写一个允许回复的群或好友。', 'error');
+  saveSocial($('social-save'), settings);
+});
+$('social-disable').addEventListener('click', () => saveSocial($('social-disable'), { enabled: false }));
+
+function saveSocial(control, settings) {
+  if (state.mode === 'demo' || control.disabled) return;
+  task(control, async () => {
+    renderControls();
+    const fields = $('social-form').querySelectorAll('input, textarea');
+    for (const field of fields) field.disabled = true;
+    try {
+      await api('/api/social', settings);
+      socialDirty = false;
+      $('social-token').value = '';
+      await refresh(true);
+    } finally {
+      for (const field of fields) field.disabled = false;
+    }
+  }, settings.enabled ? '配置已保存。' : '已关闭群聊与好友回复。');
+}
 
 $('query-models').addEventListener('click', () => {
   const address = providerFields.baseUrl;
@@ -750,7 +1044,7 @@ $('pin-form').addEventListener('submit', async (event) => {
   if (pin && await mutate(event.submitter, '/api/bind/pin', { pin })) $('binding-pin').value = '';
 });
 $('clear-history').addEventListener('click', async () => {
-  if (await confirmAction({ title: '清空本机聊天历史？', text: '这会删除面板保存的对话和近期上下文。微信内的聊天和手动记忆仍可在各自的入口管理。', label: '清空历史', danger: true })) {
+  if (await confirmAction({ title: '清空本机聊天历史？', text: '这会删除面板保存的对话、近期上下文和项目任务记录。已保存的记忆可在「长期记忆」单独管理。', label: '清空历史', danger: true })) {
     await task($('clear-history'), async () => {
       await api('/api/history/clear', {});
       olderMessages.clear();

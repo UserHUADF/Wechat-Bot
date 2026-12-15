@@ -18,6 +18,8 @@ test('只接收已绑定账号的私聊文字', () => {
   assert.equal(messageText(privateMessage, 'another-user'), '');
   assert.equal(messageText({ ...privateMessage, group_id: 'group' }, 'test-owner'), '');
   assert.equal(messageText({ ...privateMessage, context_token: '' }, 'test-owner'), '');
+  assert.equal(messageText({ ...privateMessage, context_token: '   ' }, 'test-owner'), '');
+  assert.equal(messageText({ ...privateMessage, item_list: [{ ...privateMessage.item_list[0], is_completed: false }] }, 'test-owner'), '');
   assert.equal(messageText({ ...privateMessage, item_list: [{ type: 2 }] }, 'test-owner'), '');
 });
 
@@ -55,6 +57,44 @@ test('微信回复使用原私聊凭据，其他账号无法触发发送', async
   assert.equal(msg.to_user_id, privateMessage.from_user_id);
   assert.equal(msg.context_token, privateMessage.context_token);
   assert.equal(msg.item_list[0].text_item.text, '我在。');
+});
+
+test('微信按 4000 个 UTF-16 单位顺序发送，不拆开表情，保留首段 ID', async (t) => {
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    sent.push(JSON.parse(options.body).msg);
+    return Response.json({ ret: 0, count: sent.length });
+  });
+  const wechat = createWeChat({ token: 'test-token', ownerId: 'test-owner' });
+  const line = '中'.repeat(4000);
+  assert.deepEqual(await wechat.reply(privateMessage, line, signal, 'single'), { ret: 0, count: 1 });
+  assert.equal(sent.length, 1);
+  assert.equal(sent.pop().client_id, 'single');
+  const text = line.slice(1) + '🙂' + line;
+  await wechat.reply(privateMessage, text, signal, 'first');
+  const parts = sent.map(msg => msg.item_list[0].text_item.text);
+  assert.deepEqual(parts.map(part => part.length), [3999, 4000, 2]);
+  assert.equal(parts.join(''), text);
+  assert.equal(sent[0].client_id, 'first');
+  assert.equal(new Set(sent.map(msg => msg.client_id)).size, 3);
+  assert.ok(sent.every(msg => msg.context_token === privateMessage.context_token));
+});
+
+test('微信空响应视为结果未知，业务错误 -14 优先标记会话失效', async (t) => {
+  const responses = [new Response(''), Response.json({ ret: -14, errcode: 1 })];
+  const network = t.mock.method(globalThis, 'fetch', async () => responses.shift());
+  const wechat = createWeChat({ token: 'test-token', ownerId: 'test-owner' });
+  await assert.rejects(wechat.reply(privateMessage, '你好', signal), { code: 'RESPONSE', sessionExpired: false });
+  await assert.rejects(wechat.reply(privateMessage, '你好', signal), { code: -14, sessionExpired: true });
+  assert.equal(network.mock.callCount(), 2);
+});
+
+test('微信长消息中途失败停止发送，标记结果未知并保留会话失效状态', async (t) => {
+  const responses = [Response.json({ ret: 0 }), Response.json({ ret: 0, errcode: -14 })];
+  const network = t.mock.method(globalThis, 'fetch', async () => responses.shift());
+  const wechat = createWeChat({ token: 'test-token', ownerId: 'test-owner' });
+  await assert.rejects(wechat.reply(privateMessage, '中'.repeat(8001), signal), { code: 'RESPONSE', sessionExpired: true });
+  assert.equal(network.mock.callCount(), 2);
 });
 
 test('通过 OpenAI Responses API 取最终文字，不发送微信凭据', async (t) => {
@@ -123,4 +163,19 @@ test('基础地址保留服务商路径并只允许 HTTPS 和本机 HTTP', () =>
   ]) {
     assert.throws(() => normalizeProviderBaseUrl(url), { status: 400 });
   }
+});
+
+test('Chat Completions 图片用 image_url 格式发送，普通聊天不会携带项目图片', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    requests.push(JSON.parse(body).messages);
+    return Response.json({ choices: [{ message: { content: '测试' } }] });
+  });
+  const settings = { model: 'test', baseUrl: 'https://mock.invalid/v1', protocol: 'chat-completions' };
+  const image = 'data:image/png;base64,abcd';
+  const messages = [{ role: 'system', content: '指令' }, { role: 'user', content: '分析', image }];
+  await generateReply('fake-key', messages, signal, settings, true);
+  await generateReply('fake-key', messages, signal, settings);
+  assert.deepEqual(requests[0][1].content, [{ type: 'text', text: '分析' }, { type: 'image_url', image_url: { url: image } }]);
+  assert.deepEqual(requests[1][1], { role: 'user', content: '分析' });
 });

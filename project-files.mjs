@@ -117,6 +117,9 @@ export function openProjectFiles(project) {
 
   return {
     verifyRoot,
+    readText(path) {
+      return load(locate(path));
+    },
     list(path = '.', offset = 0) {
       verifyRoot();
       const dir = path === '.' ? root : locate(path);

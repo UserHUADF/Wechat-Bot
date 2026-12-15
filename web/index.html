@@ -112,7 +112,15 @@
                 <div><dt><svg class="icon" aria-hidden="true"><use href="#icon-role"/></svg>采用的角色</dt><dd id="detail-role">—</dd></div>
               </dl>
               <div class="detail-note" id="detail-tone-row" hidden><div class="label">当时的语气</div><p id="detail-tone"></p></div>
+              <div class="detail-note" id="detail-traits-row" hidden><div class="label">当时的角色特质</div><p id="detail-traits"></p></div>
               <div class="detail-error" id="detail-error-row" hidden><div class="label">失败原因</div><p id="detail-error"></p></div>
+              <div class="detail-note" id="detail-task" hidden>
+                <div class="label">项目任务</div><p id="detail-progress"></p>
+                <div class="settings-actions">
+                  <button type="button" class="button button-secondary" id="detail-project">查看任务</button>
+                  <button type="button" class="button button-secondary button-danger" id="detail-cancel" hidden>取消任务</button>
+                </div>
+              </div>
               <button type="button" class="button button-secondary memory-action" id="remember-message"><svg class="icon" aria-hidden="true"><use href="#icon-memory"/></svg>标为记忆</button>
             </div>
           </aside>
@@ -124,13 +132,13 @@
             <div class="settings-grid">
               <div>
                 <section class="sheet" aria-label="最近任务">
-                  <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-status"/></svg></span><h2>最近任务</h2><span class="status-pill" id="agent-status" role="status"></span></div>
+                  <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-status"/></svg></span><h2>最近任务</h2><span class="status-pill" id="agent-count" role="status"></span></div>
                   <p class="hint" id="agent-empty">还没有任务。授权项目后，在微信里发送需求。</p>
                   <div id="agent-task" hidden>
-                    <div class="form-footer"><strong id="agent-project"></strong><button type="button" id="agent-cancel" class="button button-secondary button-danger" hidden>取消任务</button></div>
-                    <p id="agent-request"></p>
-                    <p class="hint" id="agent-progress"></p>
-                    <div id="agent-result" class="trial-reply" hidden></div>
+                    <label for="agent-search" class="sr-only">搜索最近任务</label>
+                    <input type="search" id="agent-search" placeholder="搜索编号、项目、需求、文件或结果">
+                    <p id="agent-no-match" class="hint" hidden>未找到匹配的任务，试试其他关键词。</p>
+                    <div id="agent-list"></div>
                   </div>
                 </section>
                 <section class="sheet" aria-label="微信指令">
@@ -140,7 +148,17 @@
                   <div class="settings-row"><strong>/项目</strong><p>列出已授权项目</p></div>
                   <div class="settings-row"><strong>/状态</strong><p>查看进度或最近一次结果</p></div>
                   <div class="settings-row"><strong>/取消</strong><p>停止当前任务</p></div>
+                  <div class="settings-row"><strong>/历史 [项目名]</strong><p>查看最近 10 条任务，支持按项目筛选</p></div>
+                  <div class="settings-row"><strong>/结果 23</strong><p>查看任务 23 的报告和文件清单</p></div>
+                  <div class="settings-row"><strong>/继续 23 [要求]</strong><p>接着任务 23 处理，可补充要求</p></div>
+                  <div class="settings-row"><strong>/取件 23 1</strong><p>取回任务 23 的报告，换序号取其他文件</p></div>
+                  <div class="settings-row"><strong>/预览 23</strong><p>在 Mac 上生成静态 HTML 页面截图</p></div>
                   <p class="hint">暂停回复也会停止任务。已写入的文件会保留。</p>
+                  <div class="detail-note">
+                    <div class="label">使用截图、文件或语音转写</div>
+                    <p>先发一张图片、一个文本文件或一条语音，获取附件编号。30 分钟内发「/任务 项目名 #12 要求」使用附件 12。语音转写后需发「/任务 项目名 #12」确认。</p>
+                    <p>只查看问题可发「/诊断 项目名 #12 [问题]」。诊断不会写入文件，确认修改时再发「/继续 任务号 具体修改要求」。</p>
+                  </div>
                 </section>
               </div>
               <div>
@@ -166,14 +184,23 @@
 
         <section class="view detail-view" id="view-role" aria-labelledby="page-title" hidden>
           <div class="page-content">
-            <p class="page-intro">设定身份和语气，保存前可以先试聊。</p>
+            <section class="sheet role-presets" aria-labelledby="role-presets-title">
+              <div class="sheet-heading role-preset-heading">
+                <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-role"/></svg></span>
+                <h2 id="role-presets-title">角色预设</h2>
+                <button type="button" class="button button-secondary" id="role-add" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新建角色</button>
+              </div>
+              <ul id="role-preset-list" class="role-preset-list"></ul>
+            </section>
             <div class="editor-grid">
               <section class="sheet" aria-label="编辑角色">
                 <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-role"/></svg></span><h2>角色设定</h2></div>
                 <form id="role-form" class="form-stack">
+                  <div class="field"><label for="role-name">预设名称</label><input type="text" id="role-name" maxlength="32" placeholder="例如，温柔的陪伴者" required></div>
                   <div class="field"><label for="role-identity">角色身份</label><input type="text" id="role-identity" maxlength="80" placeholder="例如，耐心的中文陪聊伙伴" required></div>
-                  <div class="field"><label for="role-tone">说话语气</label><textarea id="role-tone" rows="5" maxlength="500" placeholder="例如，先听我说完，再视情况给建议。" required></textarea></div>
-                  <div class="form-footer"><span class="hint" id="role-save-state">保存后，下一条回复采用新设定。</span><button type="submit" class="button button-primary">保存角色</button></div>
+                  <div class="field"><label for="role-tone">说话语气</label><textarea id="role-tone" rows="3" maxlength="500" placeholder="例如，用口语，偶尔开个玩笑。" required></textarea></div>
+                  <div class="field"><label for="role-traits">角色特质</label><textarea id="role-traits" rows="3" maxlength="500" placeholder="例如，温柔、记性好，看到我难过时先安慰我。"></textarea></div>
+                  <div class="form-footer"><span class="hint" id="role-save-state" role="status"></span><button type="submit" class="button button-primary" id="role-save" disabled>保存角色</button></div>
                 </form>
               </section>
               <section class="sheet" aria-label="试聊">
@@ -192,6 +219,17 @@
         <section class="view detail-view" id="view-memory" aria-labelledby="page-title" hidden>
           <div class="page-content narrow-content">
             <p class="page-intro">开启的条目会供后续回复参考。你可以从对话里标记，也可以直接新增。</p>
+            <section class="sheet" id="auto-memory-panel" aria-labelledby="auto-memory-title" hidden>
+              <div class="auto-memory-row">
+                <div>
+                  <h2 id="auto-memory-title">自动记忆</h2>
+                  <p class="hint" id="auto-memory-description">开启后，当前模型会从新的私聊消息里筛选值得长期保留的信息。每次筛选只发送当条消息。</p>
+                </div>
+                <button type="button" class="button button-secondary auto-memory-switch" id="auto-memory-switch" role="switch" aria-checked="false" aria-labelledby="auto-memory-title" aria-describedby="auto-memory-description" disabled>
+                  <span class="auto-memory-track" aria-hidden="true"></span><span id="auto-memory-status" aria-hidden="true">已关闭</span>
+                </button>
+              </div>
+            </section>
             <section class="sheet" aria-label="新增记忆">
               <form class="form-stack" id="memory-form">
                 <div class="field"><label for="memory-text">新增记忆</label><textarea id="memory-text" rows="2" maxlength="600" placeholder="例如，我倾诉时更希望先被听见。" required></textarea></div>
@@ -241,6 +279,23 @@
                     <div class="form-footer"><button class="button button-primary" type="submit">提交配对码</button></div>
                   </form>
                   <div class="settings-actions"><button type="button" class="button button-secondary" id="bind-start">绑定微信</button><button type="button" class="button button-undecorated" id="bind-cancel" hidden>取消扫码</button></div>
+                </section>
+                <section class="sheet" id="social-panel" aria-label="群聊与好友" hidden>
+                  <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg></span><h2>群聊与好友</h2><span id="social-status" class="status-pill" role="status"></span></div>
+                  <p class="sheet-description">可选功能，需另行运行本机 Hub。仅回复名单内的好友私信和群内对本人的 @ 消息。消息会发给当前模型，不执行项目指令，不使用私人角色和记忆。</p>
+                  <p id="social-error" class="error-callout" role="status" hidden></p>
+                  <details id="social-settings">
+                    <summary>配置本机 Hub</summary>
+                    <form id="social-form" class="form-stack" autocomplete="off">
+                      <div class="field"><label for="social-endpoint">本机 Hub 地址</label><input id="social-endpoint" type="url" spellcheck="false" required placeholder="http://127.0.0.1:6174"></div>
+                      <div class="field"><label for="social-account">账号 ID</label><input id="social-account" spellcheck="false" required></div>
+                      <div class="field"><label for="social-token">Hub 口令</label><input id="social-token" type="password" autocomplete="off" required></div>
+                      <div class="field"><label for="social-groups">允许回复的群</label><textarea id="social-groups" rows="3" spellcheck="false" placeholder="群ID@chatroom&#10;群ID@chatroom=成员ID,成员ID" aria-describedby="social-groups-hint"></textarea><span class="hint" id="social-groups-hint">每行一个群 ID，以 @chatroom 结尾。只填群 ID 会允许群内所有成员 @ 本人。用等号指定成员时，多个 ID 用英文逗号分隔。</span></div>
+                      <div class="field"><label for="social-friends">允许回复的好友</label><textarea id="social-friends" rows="2" spellcheck="false" placeholder="每行一个好友 ID"></textarea></div>
+                      <div class="form-footer"><span class="hint">至少填写一个群或好友。</span><button class="button button-primary" id="social-save" type="submit">保存并启用</button></div>
+                    </form>
+                  </details>
+                  <button type="button" class="button button-secondary button-danger" id="social-disable" hidden>关闭群聊与好友回复</button>
                 </section>
                 <section class="sheet" aria-label="本机数据与退出">
                   <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-status"/></svg></span><h2>本机数据与运行</h2></div>

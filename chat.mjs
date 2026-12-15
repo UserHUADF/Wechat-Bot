@@ -13,12 +13,18 @@ export function isResetMessage(text) {
   return RESET_MESSAGES.has(text);
 }
 
+function privateItems(message, ownerId) {
+  return message.message_type === 1 && message.message_state !== 1 && message.from_user_id === ownerId &&
+    !message.group_id && typeof message.context_token === 'string' && message.context_token.trim() &&
+    Array.isArray(message.item_list) && !message.item_list.some((item) => item?.is_completed === false) ? message.item_list : [];
+}
+
+export function messageAttachments(message, ownerId) {
+  return privateItems(message, ownerId).filter((item) => [2, 3, 4].includes(item?.type));
+}
+
 export function messageText(message, ownerId) {
-  if (message.message_type !== 1 || message.message_state === 1 || message.from_user_id !== ownerId ||
-      message.group_id || !message.context_token || !Array.isArray(message.item_list)) {
-    return '';
-  }
-  return message.item_list
+  return privateItems(message, ownerId)
     .filter((item) => item?.type === 1 && typeof item.text_item?.text === 'string')
     .map((item) => item.text_item.text)
     .join('\n')

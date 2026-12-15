@@ -57,7 +57,8 @@ function copy_backend() {
     local target="$1" file
     mkdir -p "$target/web"
 
-    for file in server.mjs companion-service.mjs history-store.mjs model.mjs chat.mjs wechat.mjs \
+    for file in server.mjs companion-service.mjs auto-memory.mjs history-store.mjs model.mjs chat.mjs wechat.mjs \
+      wechat-media.mjs group-chat.mjs project-delivery.mjs project-preview.mjs \
       project-service.mjs project-agent.mjs project-files.mjs project-check.mjs package.json package-lock.json; do
         cp -p -- "$project_dir/$file" "$target/"
     done
@@ -89,6 +90,8 @@ function build_mac() {
 
     swiftc -parse-as-library -O -target "$swift_arch-apple-macos13.5" \
         "$packaging_dir/MacLauncher.swift" -o "$app/Contents/MacOS/WechatCompanion"
+    swiftc -O -target "$swift_arch-apple-macos13.5" \
+        "$packaging_dir/ProjectPreview.swift" -o "$app/Contents/Resources/runtime/ProjectPreview"
     plutil -lint "$app/Contents/Info.plist"
     xattr -cr "$app"
     codesign --force --sign - "$app"

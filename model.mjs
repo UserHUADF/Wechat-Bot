@@ -58,10 +58,16 @@ export async function generateReply(apiKey, messages, signal, provider = DEFAULT
   const baseUrl = normalizeProviderBaseUrl(provider.baseUrl);
   const { model, protocol } = provider;
   const responses = protocol === 'responses';
-  const [system, ...input] = messages;
+  const [system, ...input] = messages.map((message) => {
+    const { role, content, image } = message;
+    if (!image || !project || role !== 'user') return { role, content };
+    return { role, content: responses
+      ? [{ type: 'input_text', text: content }, { type: 'input_image', image_url: image }]
+      : [{ type: 'text', text: content }, { type: 'image_url', image_url: { url: image } }] };
+  });
   const requestBody = responses
     ? { model, instructions: system.content, input, store: false }
-    : { model, messages };
+    : { model, messages: [system, ...input] };
   if (responses && baseUrl === DEFAULT_PROVIDER.baseUrl && model === OPENAI_MODEL) {
     requestBody.reasoning = { effort: 'low' };
     requestBody.max_output_tokens = project ? 8192 : 768;

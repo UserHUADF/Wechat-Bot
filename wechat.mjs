@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { downloadAttachment, uploadAttachment } from './wechat-media.mjs';
 
 const DEFAULT_ORIGIN = 'https://ilinkai.weixin.qq.com';
 // iLink expects the Tencent protocol version in both header and body.
@@ -184,6 +185,19 @@ export function createWeChat({ token, ownerId, baseUrl }) {
   });
   let nextPollTimeout = LONG_POLL_TIMEOUT;
 
+  function replyEnvelope(message, clientId = `wechat-companion-${randomUUID()}`) {
+    if (message.from_user_id !== ownerId || message.group_id || message.message_type !== 1 || message.message_state === 1) {
+      throw new Error('这条消息不属于已绑定账号的私聊。');
+    }
+    if (typeof message.context_token !== 'string' || !message.context_token.trim()) {
+      throw new Error('微信消息缺少回复凭据。');
+    }
+    return {
+      from_user_id: '', to_user_id: ownerId, client_id: clientId,
+      message_type: 2, message_state: 2, context_token: message.context_token,
+    };
+  }
+
   return {
     async poll(cursor, signal) {
       try {
@@ -197,24 +211,30 @@ export function createWeChat({ token, ownerId, baseUrl }) {
         throw error;
       }
     },
-    async reply(message, text, signal, clientId = `wechat-companion-${randomUUID()}`) {
-      if (message.from_user_id !== ownerId || message.group_id || message.message_type !== 1) {
-        throw new Error('这条消息不属于已绑定账号的私聊。');
+    async reply(message, text, signal, clientId) {
+      let offset = 0;
+      try {
+        while (true) {
+          const msg = replyEnvelope(message, offset === 0 ? clientId : undefined);
+          let end = Math.min(offset + 4000, text.length);
+          if (end < text.length && text.codePointAt(end - 1) > 0xffff) end--;
+          msg.item_list = [{ type: 1, text_item: { text: text.slice(offset, end) } }];
+          signal?.throwIfAborted();
+          const result = await post('sendmessage', { msg }, signal);
+          if (end === text.length) return result;
+          offset = end;
+        }
+      } catch (error) {
+        if (!offset) throw error;
+        throw requestError('微信长消息已部分发送，后续结果未确认。', 'RESPONSE', error?.sessionExpired);
       }
-      if (!message.context_token) {
-        throw new Error('微信消息缺少回复凭据。');
-      }
-      return post('sendmessage', {
-        msg: {
-          from_user_id: '',
-          to_user_id: ownerId,
-          client_id: clientId,
-          message_type: 2,
-          message_state: 2,
-          item_list: [{ type: 1, text_item: { text } }],
-          context_token: message.context_token,
-        },
-      }, signal);
+    },
+    downloadAttachment,
+    async replyAttachment(message, attachment, signal, clientId) {
+      const msg = replyEnvelope(message, clientId);
+      msg.item_list = [await uploadAttachment(attachment, ownerId, post, signal)];
+      signal?.throwIfAborted();
+      return post('sendmessage', { msg }, signal);
     },
     notifyStart(signal) {
       return post('msg/notifystart', {}, signal, 5000);

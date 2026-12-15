@@ -81,10 +81,8 @@ async function runDemo(respond, signal) {
 async function listenOnWeChat(account, respond, signal) {
   const wechat = createWeChat(account);
   const seen = new Set();
-  let started = false;
+  const started = await wechat.notifyStart(signal).then(() => true, () => false);
   try {
-    await wechat.notifyStart(signal);
-    started = true;
     console.log('已就绪。请在手机微信的「微信 ClawBot」会话里发一句话。');
     while (!signal.aborted) {
       let batch;
@@ -119,7 +117,7 @@ async function listenOnWeChat(account, respond, signal) {
         }
       }
 
-      if (!signal.aborted && typeof batch.get_updates_buf === 'string' &&
+      if (!signal.aborted && typeof batch.get_updates_buf === 'string' && batch.get_updates_buf &&
           batch.get_updates_buf !== account.cursor) {
         account.cursor = batch.get_updates_buf;
         await saveAccount(account);

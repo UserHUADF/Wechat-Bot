@@ -39,11 +39,16 @@ test('本机面板可以处理自动回复、暂停和记忆，拒绝跨站写�
   assert.equal((await call('/api/pause', { paused: true }, 'https://example.invalid')).status, 403);
   assert.equal((await call('/api/models', {}, 'https://example.invalid')).status, 403);
   assert.equal((await call('/api/models', {})).status, 409);
+  assert.equal((await call('/api/roles/activate', {}, 'https://example.invalid')).status, 403);
   assert.equal((await call('/api/projects/add', {}, 'https://example.invalid')).status, 403);
   assert.equal((await call('/api/projects/add', { name: '演示', path: process.cwd() })).status, 409);
   assert.equal((await call('/api/demo/message', { text: '/任务 演示 新建文件' })).status, 200);
   assert.equal((await state()).agentTask, null);
   assert.deepEqual((await state()).projects, []);
+  assert.deepEqual((await state()).agentTasks, []);
+  assert.equal((await state()).social.enabled, false);
+  assert.equal((await call('/api/social', {}, 'https://example.invalid')).status, 403);
+  assert.equal((await call('/api/social', { enabled: true })).status, 409);
 
   assert.equal((await call('/api/pause', { paused: true })).status, 200);
   assert.equal((await call('/api/demo/message', { text: '暂停时收到的模拟消息' })).status, 200);
@@ -52,6 +57,14 @@ test('本机面板可以处理自动回复、暂停和记忆，拒绝跨站写�
 
   const identity = '测试陪聊角色';
   assert.equal((await call('/api/role', { identity, tone: '自然，简短' })).status, 200);
+  assert.equal((await state()).role.identity, identity);
+  const traits = '愿意听完再接话';
+  const newRole = { name: '测试预设', identity: '测试预设角色', tone: '自然，简短', traits };
+  const savedRole = await call('/api/roles/save', newRole);
+  assert.equal(savedRole.status, 200);
+  const { id } = await savedRole.json();
+  assert.equal((await state()).role.identity, identity);
+  assert.equal((await call('/api/roles/activate', { id })).status, 200);
   assert.equal((await call('/api/memory/add', { text: '测试用记忆条目' })).status, 200);
   assert.equal((await call('/api/demo/message', { text: '恢复后收到的模拟消息' })).status, 200);
   let snapshot;
@@ -65,7 +78,8 @@ test('本机面板可以处理自动回复、暂停和记忆，拒绝跨站写�
   const [paused, answered] = snapshot.messages.slice(-2);
   assert.equal(paused.status, 'paused');
   assert.equal(answered.status, 'accepted');
-  assert.equal(answered.roleIdentity, identity);
+  assert.equal(answered.roleIdentity, newRole.identity);
+  assert.equal(answered.roleTraits, traits);
   assert.ok(answered.reply);
 
   assert.equal((await call('/api/stop', {})).status, 200);
