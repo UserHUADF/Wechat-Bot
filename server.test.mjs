@@ -1,8 +1,30 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openHistoryStore } from './history-store.mjs';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+
+test('旧命令行不能与桌面版共用同一微信账号轮询，退出后允许接管', {
+  skip: process.platform !== 'darwin' || !existsSync(new URL('./main.mjs', import.meta.url)),
+}, (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'wechat-cli-lock-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const data = join(home, 'Library', 'Application Support', '微信陪聊');
+  mkdirSync(data, { recursive: true });
+  const store = openHistoryStore(join(data, 'companion.sqlite'));
+  const start = () => spawnSync(process.execPath, ['main.mjs'], {
+    cwd: import.meta.dirname, env: { HOME: home }, timeout: 3000, encoding: 'utf8',
+  });
+  const blocked = start();
+  store.close();
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /已有微信助手在运行/);
+  assert.doesNotMatch(start().stderr, /已有微信助手在运行/);
+});
 
 test('本机面板可以处理自动回复、暂停和记忆，拒绝跨站写入', async (t) => {
   const server = spawn(process.execPath, ['server.mjs', '--demo', '--port', '0', '--no-open'], {
@@ -35,6 +57,13 @@ test('本机面板可以处理自动回复、暂停和记忆，拒绝跨站写�
   });
   const state = async () => (await call('/api/state')).json();
   assert.equal((await call('/')).status, 200);
+  for (const file of ['/app.mjs', '/project-commands.mjs', '/line-diff.mjs']) {
+    assert.match((await call(file)).headers.get('content-type'), /javascript/);
+  }
+  for (const path of ['/api/agent/start', '/api/agent/diff', '/api/agent/review', '/api/projects/rules']) {
+    assert.equal((await call(path, { id: 1 }, 'https://example.invalid')).status, 403);
+    assert.equal((await call(path, { id: 1 })).status, 409);
+  }
   assert.equal((await state()).mode, 'demo');
   assert.equal((await call('/api/pause', { paused: true }, 'https://example.invalid')).status, 403);
   assert.equal((await call('/api/models', {}, 'https://example.invalid')).status, 403);

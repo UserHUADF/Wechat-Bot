@@ -6,20 +6,26 @@ import { renderPreview, staticPage } from './project-preview.mjs';
 const labels = {
   running: '执行中', cancelling: '正在取消', cancelled: '已取消',
   finished: '已结束', failed: '未完成', interrupted: '已中断',
+  review: '等待确认', discarded: '已放弃', restored: '已恢复', queued: '排队中',
 };
 
 export function taskTitle(task) {
-  return `#${task.id} ${task.project} · ${task.readOnly ? '只读诊断 · ' : ''}${labels[task.status]}`;
+  const kind = task.planOnly ? '计划' : task.testOnly ? '测试' : task.readOnly ? '只读诊断' : task.draft ? '草稿' : '';
+  return `#${task.id} ${task.project} · ${kind ? kind + ' · ' : ''}${labels[task.status]}`;
+}
+
+function planLines(task) {
+  return task.plan?.steps.map((title, i) => `${i < task.plan.completed ? '✓' : '○'} ${title}`) ?? [];
 }
 
 function report(task) {
   return Buffer.from([
-    taskTitle(task), '需求：' + task.request, task.result,
+    taskTitle(task), '需求：' + task.request, task.result, ...planLines(task),
     ...(task.changes?.length ? ['改动清单', ...task.changes] : []),
   ].join('\n') + '\n');
 }
 
-function artifact(name, bytes) {
+export function artifact(name, bytes) {
   return { name, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
@@ -27,7 +33,7 @@ export function withReport(task, project) {
   const first = artifact(`task-${task.id}.txt`, report(task));
   let preview;
   if (project && process.platform === 'darwin' && task.status === 'finished') {
-    const name = task.changes.find((path) => /\.html$/i.test(path)) ?? 'index.html';
+    const name = task.changes?.find((path) => /\.html$/i.test(path)) ?? 'index.html';
     try {
       preview = artifact(name, Buffer.from(staticPage(openProjectFiles(project), name)));
     } catch {
@@ -39,13 +45,18 @@ export function withReport(task, project) {
 
 export function describe(task) {
   if (!task) return '暂无任务。发送「/项目」查看已授权的项目。';
-  const parts = [taskTitle(task), task.result || task.progress];
+  const parts = [taskTitle(task), task.result || task.progress, ...planLines(task)];
+  if (task.status === 'running') {
+    parts.push(`已用时 ${Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000))} 秒。`);
+    if (task.changes?.length) parts.push('涉及文件：' + task.changes.join('、').slice(0, 350));
+  }
+  if (task.status === 'review') parts.push(`原项目未修改。请在电脑查看差异，发「/应用 ${task.id}」或「/放弃 ${task.id}」。退出后草稿失效。`);
   if (task.artifacts?.length) {
     const listing = task.artifacts.map(({ name }, index) => `${index + 1}. ${name}`).join('\n');
     parts.push(listing.length > 600 ? listing.slice(0, 600) + '…（电脑可查看完整清单）' : listing);
     parts.push(`取报告发「/取件 ${task.id} 1」，其他文件替换末尾编号。`);
   }
-  if (task.readOnly && task.result) parts.push(`确认修改请发「/继续 ${task.id} 具体要求」。`);
+  if ((task.readOnly || task.testOnly) && task.result) parts.push(`确认修改请发「/继续 ${task.id} 具体要求」。`);
   if (task.preview) parts.push(`发送「/预览 ${task.id}」查看静态页面。`);
   return parts.join('\n');
 }

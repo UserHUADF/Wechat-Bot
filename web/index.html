@@ -128,32 +128,54 @@
 
         <section class="view detail-view" id="view-projects" aria-labelledby="page-title" hidden>
           <div class="page-content">
-            <p class="page-intro">仅接受已绑定微信账号的 ClawBot 私聊指令。普通消息仍用于聊天。<a id="project-setup" href="#settings" hidden>前往接入设置，绑定微信并配置模型。</a></p>
+            <p class="page-intro">在这台电脑上提交任务，或通过本人微信的 ClawBot 私聊发指令。<a id="project-setup" href="#settings" hidden>前往接入设置，绑定微信并配置模型。</a></p>
             <div class="settings-grid">
               <div>
+                <section class="sheet" id="agent-compose" aria-label="发起任务" hidden>
+                  <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg></span><h2>发起任务</h2><span class="status-pill" id="agent-capacity" role="status"></span></div>
+                  <form class="form-stack" id="agent-form" autocomplete="off">
+                    <div class="agent-fields">
+                      <div class="field"><label for="agent-project">项目</label><select id="agent-project" required></select></div>
+                      <div class="field"><label for="agent-mode">处理方式</label><select id="agent-mode">
+                        <option value="草稿">先生成草稿</option><option value="计划">只读计划</option><option value="诊断">只读诊断</option>
+                        <option value="测试">仅运行测试</option><option value="任务">直接执行</option><option value="排队">排队执行</option>
+                      </select></div>
+                    </div>
+                    <div class="field" id="agent-prompt-field"><label for="agent-prompt">任务要求</label><textarea rows="3" id="agent-prompt" maxlength="4000" placeholder="描述要完成的功能、限制和验收方式" required></textarea></div>
+                    <div class="form-footer"><span class="hint" id="agent-mode-hint"></span><button class="button button-primary" type="submit" id="agent-start">生成草稿</button></div>
+                  </form>
+                </section>
                 <section class="sheet" aria-label="最近任务">
                   <div class="sheet-heading settings-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-status"/></svg></span><h2>最近任务</h2><span class="status-pill" id="agent-count" role="status"></span></div>
                   <p class="hint" id="agent-empty">还没有任务。授权项目后，在微信里发送需求。</p>
                   <div id="agent-task" hidden>
                     <label for="agent-search" class="sr-only">搜索最近任务</label>
-                    <input type="search" id="agent-search" placeholder="搜索编号、项目、需求、文件或结果">
+                    <div class="agent-filters">
+                      <input type="search" id="agent-search" placeholder="搜索编号、项目、需求或文件">
+                      <select id="agent-filter" aria-label="按任务状态筛选"><option value="">全部状态</option><option value="active">执行与排队</option><option value="review">等待确认</option><option value="failed">未完成</option></select>
+                    </div>
                     <p id="agent-no-match" class="hint" hidden>未找到匹配的任务，试试其他关键词。</p>
                     <div id="agent-list"></div>
                   </div>
                 </section>
                 <section class="sheet" aria-label="微信指令">
                   <div class="sheet-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg></span><h2>微信指令</h2></div>
-                  <p class="sheet-description">按「/任务 项目名 需求」的格式发消息。</p>
+                  <p class="sheet-description">向 ClawBot 发送「/帮助」查看全部指令。先试改可用「/草稿」，直接写入用「/任务」。</p>
                   <p class="trial-reply" id="project-example"></p>
                   <div class="settings-row"><strong>/项目</strong><p>列出已授权项目</p></div>
+                  <div class="settings-row"><strong>/计划 项目名 需求</strong><p>只读检查后列出步骤</p></div>
+                  <div class="settings-row"><strong>/草稿 项目名 需求</strong><p>在副本试改，电脑可审阅差异</p></div>
+                  <div class="settings-row"><strong>/变更 23</strong><p>查看文件，发 /应用 23 或 /放弃 23</p></div>
+                  <div class="settings-row"><strong>/排队 项目名 需求</strong><p>空闲后直接执行，发 /队列 查看</p></div>
+                  <div class="settings-row"><strong>/测试 项目名</strong><p>在 Mac 上运行 Node 隔离测试</p></div>
                   <div class="settings-row"><strong>/状态</strong><p>查看进度或最近一次结果</p></div>
-                  <div class="settings-row"><strong>/取消</strong><p>停止当前任务</p></div>
+                  <div class="settings-row"><strong>/取消 23</strong><p>停止指定任务，或移出队列</p></div>
                   <div class="settings-row"><strong>/历史 [项目名]</strong><p>查看最近 10 条任务，支持按项目筛选</p></div>
                   <div class="settings-row"><strong>/结果 23</strong><p>查看任务 23 的报告和文件清单</p></div>
                   <div class="settings-row"><strong>/继续 23 [要求]</strong><p>接着任务 23 处理，可补充要求</p></div>
                   <div class="settings-row"><strong>/取件 23 1</strong><p>取回任务 23 的报告，换序号取其他文件</p></div>
                   <div class="settings-row"><strong>/预览 23</strong><p>在 Mac 上生成静态 HTML 页面截图</p></div>
-                  <p class="hint">暂停回复也会停止任务。已写入的文件会保留。</p>
+                  <p class="hint">暂停回复也会取消执行与排队。草稿和文件差异仅在本次运行中保留，退出即失效。</p>
                   <div class="detail-note">
                     <div class="label">使用截图、文件或语音转写</div>
                     <p>先发一张图片、一个文本文件或一条语音，获取附件编号。30 分钟内发「/任务 项目名 #12 要求」使用附件 12。语音转写后需发「/任务 项目名 #12」确认。</p>
@@ -168,6 +190,7 @@
                   <form id="project-form" class="form-stack" autocomplete="off" hidden>
                     <div class="field"><label for="project-name">项目名</label><input id="project-name" maxlength="32" placeholder="例如，官网" required aria-describedby="project-name-hint"><span class="hint" id="project-name-hint">1–32 个字符，可用中文、英文字母、数字、下划线和短横线。</span></div>
                     <div class="field"><label for="project-path">本机目录</label><input id="project-path" spellcheck="false" placeholder="粘贴文件夹的绝对路径" required aria-describedby="project-path-hint"><span class="hint" id="project-path-hint">请填写已有目录的完整路径。新项目可以使用空目录。</span></div>
+                    <div class="field"><label for="project-rules">项目约定（选填）</label><textarea id="project-rules" rows="2" maxlength="2000" placeholder="例如，沿用现有代码风格，为新功能补测试"></textarea></div>
                     <div class="form-footer align-end"><button class="button button-primary" id="project-add" type="submit"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加并授权</button></div>
                   </form>
                   <p class="hint" id="project-demo" hidden>模拟模式无法授权本机目录，也不会执行真实任务。</p>
@@ -311,6 +334,23 @@
   </div>
 
   <dialog id="detail-dialog" class="dialog detail-dialog" aria-label="回复详情"></dialog>
+  <dialog id="diff-dialog" class="dialog diff-dialog" aria-labelledby="diff-title">
+    <div class="sheet-heading"><h2 id="diff-title">文件差异</h2><button class="button button-secondary" type="button" id="diff-close" autofocus>关闭</button></div>
+    <label for="diff-file" class="sr-only">选择变更文件</label><select id="diff-file"></select>
+    <p class="hint" id="diff-info"></p>
+    <div class="diff-columns">
+      <section><h3>修改前</h3><pre id="diff-before" tabindex="0"></pre></section>
+      <section><h3>修改后</h3><pre id="diff-after" tabindex="0"></pre></section>
+    </div>
+    <div class="settings-actions" id="diff-actions"></div>
+  </dialog>
+  <dialog id="rules-dialog" class="dialog" aria-labelledby="rules-title">
+    <form id="rules-form" class="form-stack">
+      <h2 id="rules-title">编辑项目约定</h2>
+      <div class="field"><label for="rules-content">每次任务都会发给所选模型，请勿填写密钥。</label><textarea rows="6" id="rules-content" maxlength="2000"></textarea></div>
+      <div class="dialog-actions"><button class="button button-secondary" type="button" id="rules-cancel">取消</button><button class="button button-primary" id="rules-save" type="submit">保存约定</button></div>
+    </form>
+  </dialog>
   <dialog id="confirm-dialog" class="dialog">
     <form method="dialog">
       <h2 id="confirm-title"></h2><p id="confirm-text"></p>

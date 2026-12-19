@@ -99,3 +99,79 @@ test('创建和编辑拒绝无法无损写为 UTF-8 的内容', (t) => {
   assert.throws(() => files.edit('原文.txt', '正常', '\udc00'), /UTF-8/);
   assert.equal(files.read('原文.txt'), '正常');
 });
+
+test('搜索限定范围、给出行号与可读偏移，跳过隐藏项、二进制、敏感名与链接，搜索不能代替读取授权', async (t) => {
+  const { files, dir, root } = fixture(t);
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'src', '入口.mjs'), '示例😀\nconst value = "a+b";\n');
+  files.create('src/other.mjs', 'a-b');
+  files.create('other.mjs', 'a+b');
+  writeFileSync(join(root, 'src', 'tokens.json'), 'a+b');
+  writeFileSync(join(root, 'src', '.secret'), 'a+b');
+  writeFileSync(join(root, 'src', 'binary'), 'a+b\0');
+  writeFileSync(join(dir, 'outside'), 'a+b');
+  symlinkSync(dir, join(root, 'src', 'alias'));
+  linkSync(join(dir, 'outside'), join(root, 'src', 'link'));
+  const result = await files.search({ path: 'src', query: 'a+b' });
+  assert.match(result, /src\/入口\.mjs:2.*offset=5.*a\+b/);
+  assert.doesNotMatch(result, /tokens|secret|binary|alias|link|other/);
+  assert.throws(() => files.edit('src/入口.mjs', 'a+b', 'a-b'), /先重新读取/);
+  assert.match(await files.search({ query: '入口', names: true }), /src\/入口\.mjs/);
+  await assert.rejects(files.search({ path: '../', query: 'a+b' }), /相对路径/);
+  await assert.rejects(files.search({ query: '' }), /query/);
+});
+
+test('大范围搜索会主动让出事件循环，能中途取消并限制结果大小', async (t) => {
+  const { files } = fixture(t);
+  for (let i = 0; i < 80; i++) files.create('dir/' + i + '.txt', 'long '.repeat(500));
+  const abort = new AbortController();
+  setImmediate(() => abort.abort());
+  await assert.rejects(files.search({ query: '未出现的词' }, abort.signal), { name: 'AbortError' });
+  const limited = await files.search({ query: 'long' });
+  assert.ok(limited.length <= 12000);
+  assert.match(limited, /上限/);
+});
+
+test('草稿批量应用先核对全部文件，旧内容冲突、新文件被占用、父目录链接、只读均不触碰其他文件', (t) => {
+  const { dir, root, files } = fixture(t);
+  files.create('a.txt', 'A');
+  files.create('b.txt', 'B');
+  const changes = [
+    { path: 'a.txt', before: 'A', after: 'A2' },
+    { path: 'b.txt', before: 'B', after: 'B2' },
+    { path: 'src/new.txt', before: null, after: 'new' },
+  ];
+  writeFileSync(join(root, 'b.txt'), '手工编辑');
+  assert.throws(() => files.applyChanges(changes), /冲突/);
+  assert.equal(files.readText('a.txt'), 'A');
+  writeFileSync(join(root, 'b.txt'), 'B');
+  chmodSync(join(root, 'b.txt'), 0o444);
+  assert.throws(() => files.applyChanges(changes), /只读/);
+  assert.equal(files.readText('a.txt'), 'A');
+  chmodSync(join(root, 'b.txt'), 0o644);
+  symlinkSync(dir, join(root, 'alias'));
+  assert.throws(() => files.applyChanges([...changes, { path: 'alias/new.txt', before: null, after: '' }]));
+  assert.equal(files.readText('a.txt'), 'A');
+  files.create('other.txt', '用户文件');
+  assert.throws(() => files.applyChanges([...changes, { path: 'other.txt', before: null, after: 'bad' }]), /冲突/);
+  assert.equal(files.readText('a.txt'), 'A');
+  files.applyChanges(changes);
+  assert.equal(files.readText('a.txt'), 'A2');
+  assert.equal(files.readText('b.txt'), 'B2');
+  assert.equal(files.readText('src/new.txt'), 'new');
+});
+
+test('批量写入前验证新文件上级目录的可写权限，避免首个文件已经落盘', { skip: process.platform === 'win32' }, (t) => {
+  const { files, root } = fixture(t);
+  files.create('a.txt', 'A');
+  mkdirSync(join(root, 'locked'), { mode: 0o555 });
+  try {
+    assert.throws(() => files.applyChanges([
+      { path: 'a.txt', before: 'A', after: 'changed' },
+      { path: 'locked/sub/notes.txt', before: null, after: 'new' },
+    ]));
+    assert.equal(files.readText('a.txt'), 'A');
+  } finally {
+    chmodSync(join(root, 'locked'), 0o700);
+  }
+});

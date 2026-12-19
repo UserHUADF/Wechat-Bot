@@ -111,7 +111,10 @@ test('只回复指定好友或白名单群真实单独提及，隔离上下文�
   add('recalled', { recall: {} });
   add('image', { type: 3 });
   add('blocked', { body: '@助手\u2005／任务 项目 需求' });
-  for (const command of ['诊断', '历史', '结果', '继续', '取件', '预览']) add(command, { body: '@助手 /' + command + ' 1' });
+  for (const command of ['诊断', '历史', '结果', '继续', '取件', '预览', '帮助', '计划', '排队', '队列', '进度', '草稿', '变更', '应用', '放弃', '测试']) {
+    add(command, { body: '@助手 /' + command + ' 1' });
+  }
+  add('friend-review', { threadId: 'friend', senderId: 'friend', body: '请／应用 12' });
   add('not-friend', { threadId: 'friend', senderId: 'other' });
   add('friend-command', { threadId: 'friend', senderId: 'friend', body: '/状态' });
   add('a', { body: '只在群里出现' });

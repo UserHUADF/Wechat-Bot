@@ -1,8 +1,20 @@
+import { isProjectCommand as isProjectText } from './project-commands.mjs';
+import { lineDiff } from './line-diff.mjs';
+
 const $ = (id) => document.getElementById(id);
 const pageTitles = { chat: 'ClawBot 私聊', projects: '项目助手', role: '陪聊角色', memory: '长期记忆', settings: '接入设置' };
 const agentLabels = {
   running: '执行中', cancelling: '正在取消', finished: '已结束',
   failed: '失败', cancelled: '已取消', interrupted: '已中断',
+  queued: '排队中', review: '等待确认', discarded: '已放弃', restored: '已恢复',
+};
+const agentModes = {
+  草稿: ['生成草稿', '在临时副本试改。确认应用后才会写入项目。'],
+  计划: ['制定计划', '只读查看项目，列出实现和验证步骤。'],
+  诊断: ['开始诊断', '只读分析项目，不写文件、不运行测试。'],
+  测试: ['运行测试', '仅在 Mac 的只读副本运行 Node 内置测试，不调用模型。'],
+  任务: ['直接执行', '立即修改原项目，取消时保留已写入的文件。'],
+  排队: ['排队执行', '轮到时直接修改原项目。最多等待 10 分钟。'],
 };
 const socialLabels = {
   disabled: '已关闭', connecting: '连接中', online: '已连接', paused: '已暂停',
@@ -122,19 +134,21 @@ function notify(text, kind = 'success') {
 }
 
 async function api(path, body) {
-  const options = { headers: { Accept: 'application/json' }, cache: 'no-store' };
+  const signal = AbortSignal.timeout(body === undefined ? 10000 : 75000);
+  const options = { headers: { Accept: 'application/json' }, cache: 'no-store', signal };
   if (body !== undefined) {
     options.method = 'POST';
     options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
   }
-  let response;
+  let response, result;
   try {
     response = await fetch(path, options);
+    result = await response.json();
   } catch {
+    if (signal.aborted) throw new Error('本机请求超时，请先核对状态再重试。');
     throw new Error('无法连接本机陪聊程序。');
   }
-  const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
     throw new Error(typeof result === 'string' ? result : result?.error || '本机程序未完成该操作。');
   }
@@ -243,6 +257,7 @@ function renderControls() {
   $('social-save').disabled = $('social-disable').disabled = !online || stopped || Boolean(socialBusy);
   const cancel = $('agent-cancel');
   if (cancel) cancel.disabled = !online || stopped || cancel.dataset.busy === 'true';
+  updateComposer();
 }
 
 function chatMessages() {
@@ -271,7 +286,7 @@ function selectMessage(id, trigger) {
 }
 
 function isProjectCommand(message) {
-  return message.text === '[项目附件]' || /^[/／](项目|任务|诊断|历史|状态|结果|继续|取件|预览|取消)/u.test(message.text);
+  return message.text === '[项目附件]' || isProjectText(message.text);
 }
 
 function agentTasks() {
@@ -328,7 +343,7 @@ function renderMessageDetail(message) {
   $('detail-task').hidden = !linked;
   if (linked) {
     $('detail-progress').textContent = `#${linked.id} · ${linked.project} · ${agentLabels[linked.status]}\n${linked.progress || ''}`;
-    $('detail-cancel').hidden = linked.status !== 'running' || state.mode === 'demo';
+    $('detail-cancel').hidden = !['running', 'queued'].includes(linked.status) || state.mode === 'demo';
   }
   $('detail-tone-row').hidden = !message.roleTone;
   $('detail-tone').textContent = message.roleTone || '';
@@ -596,6 +611,23 @@ function renderMemories(focusEdit = false) {
   }
 }
 
+function updateComposer() {
+  const mode = $('agent-mode').value;
+  const submit = $('agent-start');
+  const testing = mode === '测试';
+  const busy = ['running', 'cancelling'].includes(state?.agentTask?.status);
+  const queued = agentTasks().filter((item) => item.status === 'queued').length;
+  const blocked = state?.paused ? '请先恢复回复。' : !testing && !state?.apiConfigured ? '请先配置模型。' :
+    busy && mode !== '排队' ? '已有任务执行中，可选排队执行或等待结束。' :
+    queued >= 5 ? '队列已满，请稍候。' : '';
+  setStatus($('agent-capacity'), state?.paused ? '已暂停' : busy ? `执行中 · 排队 ${queued}/5` : '空闲', state?.paused ? 'paused' : busy ? 'running' : 'idle');
+  $('agent-prompt-field').hidden = testing;
+  $('agent-prompt').disabled = testing;
+  $('agent-mode-hint').textContent = blocked || agentModes[mode][1];
+  submit.textContent = agentModes[mode][0];
+  submit.disabled = !online || stopped || Boolean(blocked) || submit.dataset.busy === 'true';
+}
+
 function renderProjects() {
   const demo = state.mode === 'demo';
   const projects = state.projects || [];
@@ -604,15 +636,30 @@ function renderProjects() {
   if (signature === projectSignature) return;
   projectSignature = signature;
   $('project-form').hidden = demo;
+  $('agent-compose').hidden = demo || !projects.length;
+  const selector = $('agent-project');
+  const selected = selector.value;
+  selector.replaceChildren(...projects.map(({ name }) => new Option(name, name)));
+  if (projects.some((item) => item.name === selected)) selector.value = selected;
+  const rulesDialog = $('rules-dialog');
+  if (rulesDialog.open && !projects.some((item) => item.name === rulesDialog.dataset.name)) rulesDialog.close();
   $('project-demo').hidden = !demo;
   $('project-count').textContent = projects.length ? `${projects.length} 个` : '';
   $('project-empty').hidden = Boolean(projects.length);
-  $('project-example').textContent = `/任务 ${projects[0]?.name || '官网'} 新建一个带倒计时的活动页面`;
+  $('project-example').textContent = `/草稿 ${projects[0]?.name || '官网'} 新建一个带倒计时的活动页面`;
   const list = document.createDocumentFragment();
-  for (const { name, path } of projects) {
+  for (const { name, path, rules } of projects) {
     const row = node('article', 'memory-item');
     const main = node('div', 'memory-item-main');
     main.append(node('strong', '', name), node('div', 'memory-item-meta', path));
+    if (rules) main.append(node('p', 'agent-note', rules));
+    const edit = button('项目约定', 'button-undecorated');
+    edit.addEventListener('click', () => {
+      rulesDialog.dataset.name = name;
+      $('rules-title').textContent = '项目约定 · ' + name;
+      $('rules-content').value = rules || '';
+      rulesDialog.showModal();
+    });
     const remove = button('解除授权', 'button-undecorated button-danger');
     remove.setAttribute('aria-label', `解除「${name}」的授权`);
     remove.addEventListener('click', async () => {
@@ -620,33 +667,93 @@ function renderProjects() {
         await mutate(remove, '/api/projects/remove', { name }, '项目授权已解除。');
       }
     });
-    row.append(main, remove);
+    const actions = node('div', 'memory-item-actions');
+    actions.append(edit, remove);
+    row.append(main, actions);
     list.append(row);
   }
   $('project-list').replaceChildren(list);
 }
 
 function cancelAgentTask(control, id) {
-  const current = state.agentTask;
-  if (current?.id === id && current.status === 'running' && state.mode !== 'demo') {
-    mutate(control, '/api/agent/cancel', { id }, '已请求取消。已写入的文件会保留。');
+  const current = agentTasks().find((item) => item.id === id);
+  if (['running', 'queued'].includes(current?.status) && state.mode !== 'demo') {
+    mutate(control, '/api/agent/cancel', { id }, current.status === 'queued' ? '已退出队列。' : '已请求取消。已写入的文件会保留。');
   }
 }
 
 function filterAgentTasks() {
   const query = $('agent-search').value.trim().toLowerCase();
+  const filter = $('agent-filter').value;
   const rows = $('agent-list').children;
   let count = 0;
   for (const row of rows) {
-    row.hidden = /^#\d+$/.test(query) ? query !== '#' + row.dataset.id : !row.textContent.toLowerCase().includes(query);
+    const visible = !filter || (filter === 'active' ? ['queued', 'running', 'cancelling'].includes(row.dataset.status) :
+      filter === 'failed' ? ['failed', 'interrupted', 'cancelled'].includes(row.dataset.status) : row.dataset.status === filter);
+    row.hidden = !visible || (/^#\d+$/.test(query) ? query !== '#' + row.dataset.id : !row.textContent.toLowerCase().includes(query));
     if (!row.hidden) count++;
   }
-  $('agent-count').textContent = query ? `${count} / ${rows.length}` : `${count} 条`;
+  $('agent-count').textContent = query || filter ? `${count} / ${rows.length}` : `${count} 条`;
   $('agent-no-match').hidden = count > 0;
+}
+
+function reviewButtons(item, container) {
+  const decisions = item.status === 'review' ?
+    [['apply', '应用草稿', '将全部草稿文件写入原项目。发现文件冲突时会停止。'],
+      ['discard', '放弃草稿', '将清除此草稿，原项目保持不变。']] :
+    item.canRestore ? [['restore', '恢复修改', '恢复被编辑文件的原内容。新增文件将保留。发现后续修改时会停止。']] : [];
+  for (const [action, label, text] of decisions) {
+    const control = button(label, action === 'apply' ? 'button-primary' : 'button-secondary');
+    control.addEventListener('click', async () => {
+      if (!await confirmAction({ title: `${label} · ${item.project}？`, text, label, danger: action !== 'apply' })) return;
+      if ($('diff-dialog').open) $('diff-dialog').close();
+      await task(control, async () => {
+        const { result } = await api('/api/agent/review', { id: item.id, action });
+        await refresh(true);
+        notify(result.split('\n')[0]);
+      });
+    });
+    container.append(control);
+  }
+}
+
+function showDiff(control, item) {
+  task(control, async () => {
+    const { files } = await api('/api/agent/diff', { id: item.id });
+    if (!agentTasks().some((v) => v.id === item.id && v.hasDiff && v.status === item.status)) return;
+    const dialog = $('diff-dialog');
+    const select = $('diff-file');
+    dialog.dataset.task = String(item.id);
+    dialog.dataset.status = item.status;
+    $('diff-title').textContent = `文件差异 · ${item.project} · #${item.id}`;
+    select.replaceChildren(...files.map((file, i) =>
+      new Option(`${i + 1}/${files.length} · ${file.before === null ? '新增' : '修改'} · ${file.path}`, String(i))));
+    const display = () => {
+      const file = files[select.selectedIndex];
+      const diff = lineDiff(file.before, file.after);
+      $('diff-info').textContent = (file.before === null ? '新增文件' : '红色标记原文，绿色标记新内容') +
+        (diff.coarse ? ' · 差异较大，按区段标记' : '') + ' · 显示任务时的版本';
+      for (const side of ['before', 'after']) {
+        const pre = $('diff-' + side);
+        pre.replaceChildren(...diff[side].map(({ text, changed }) => node(changed ? 'mark' : 'span', '', text)));
+        if (!pre.childNodes.length) pre.textContent = file[side] === null ? '（原文件不存在）' : '（空文件）';
+        pre.scrollTop = Math.max(0, (pre.querySelector('mark')?.offsetTop || 0) - 64);
+        pre.scrollLeft = 0;
+      }
+    };
+    $('diff-actions').replaceChildren();
+    reviewButtons(item, $('diff-actions'));
+    select.onchange = display;
+    dialog.showModal();
+    display();
+  });
 }
 
 function renderAgentTask() {
   const records = agentTasks();
+  const dialog = $('diff-dialog');
+  if (dialog.open && !records.some((v) => v.id === Number(dialog.dataset.task) && v.hasDiff &&
+      v.status === dialog.dataset.status)) dialog.close();
   const signature = JSON.stringify([records, state.mode]);
   if (signature === agentSignature) return;
   agentSignature = signature;
@@ -660,17 +767,33 @@ function renderAgentTask() {
     const row = node('details', 'agent-row');
     row.id = 'task-' + item.id;
     row.dataset.id = item.id;
+    row.dataset.status = item.status;
     row.open = $(row.id)?.open ?? index === 0;
     const summary = node('summary');
     const status = node('span', 'status-pill');
     setStatus(status, agentLabels[item.status], item.status);
-    const title = `#${item.id} · ${item.project}${item.readOnly ? ' · 只读诊断' : ''}${item.previousId ? ' · 续自 #' + item.previousId : ''}`;
+    const mode = item.planOnly ? '只读计划' : item.testOnly ? '隔离测试' : item.readOnly ? '只读诊断' : item.draft ? '草稿' : '';
+    const title = [`#${item.id}`, item.project, item.local && '本机', mode, item.previousId && '续自 #' + item.previousId].filter(Boolean).join(' · ');
     summary.append(status, node('strong', '', title), node('span', 'agent-excerpt', item.request));
     const request = node('p', 'agent-request', item.request);
-    const progress = node('p', 'hint', `${dateLabel(item.updatedAt)} ${timeLabel(item.updatedAt)}　${item.progress || ''}`);
+    const time = item.updatedAt || item.requestedAt;
+    const progress = node('p', 'hint', [dateLabel(time) + ' ' + timeLabel(time), item.progress,
+      item.requests && `模型请求 ${item.requests} 次`, item.result && item.startedAt && displayLatency((item.endedAt || time) - item.startedAt)].filter(Boolean).join(' · '));
     const result = node('div', 'trial-reply', item.result);
     result.hidden = !item.result;
     row.append(summary, request, progress);
+    if (item.plan?.steps?.length) {
+      const plan = node('ol', 'agent-plan');
+      item.plan.steps.forEach((step, i) => plan.append(node('li', i < item.plan.completed ? 'done' : '', (i < item.plan.completed ? '✓ ' : '') + step)));
+      row.append(plan);
+    }
+    if (item.trace?.length) {
+      const trace = node('details', 'agent-trace');
+      trace.open = $(row.id)?.querySelector('.agent-trace')?.open || false;
+      trace.append(node('summary', '', `执行记录 · ${item.trace.length}`));
+      for (const event of item.trace) trace.append(node('p', 'hint', timeLabel(event.at) + '　' + event.label));
+      row.append(trace);
+    }
     if (!index) {
       status.id = 'agent-status';
       request.id = 'agent-request';
@@ -682,9 +805,22 @@ function renderAgentTask() {
       cancel.addEventListener('click', () => cancelAgentTask(cancel, item.id));
       row.append(cancel);
     }
-    if (item.changes?.length) row.append(node('p', 'agent-note', '已改动 · ' + item.changes.join('、')));
+    if (item.status === 'queued') {
+      const remove = button('退出队列', 'button-secondary button-danger');
+      remove.addEventListener('click', () => cancelAgentTask(remove, item.id));
+      row.append(remove);
+    }
+    if (item.changes?.length) row.append(node('p', 'agent-note', '涉及文件 · ' + item.changes.join('、')));
     if (item.testResult) row.append(node('p', 'agent-note', '检查 · ' + item.testResult));
     row.append(result);
+    if (item.hasDiff && state.mode !== 'demo') {
+      const actions = node('div', 'settings-actions');
+      const diff = button('查看差异');
+      diff.addEventListener('click', () => showDiff(diff, item));
+      actions.append(diff);
+      reviewButtons(item, actions);
+      row.append(actions);
+    }
     if (item.artifacts?.length) {
       row.append(node('strong', 'agent-note', '可在微信取回的文件'));
       item.artifacts.forEach(({ name, size }, i) => {
@@ -834,7 +970,7 @@ $('pause-button').addEventListener('click', async () => {
   if (!state) return;
   const paused = !state.paused;
   if (paused && state.agentTask?.status === 'running' && !await confirmAction({
-    title: '暂停回复并停止当前任务？', text: '已写入的文件会保留。恢复回复后，任务不会自动继续。', label: '暂停并停止任务',
+    title: '暂停回复并停止当前任务？', text: '排队任务也会取消。已写入的文件会保留，恢复回复后任务不会自动继续。', label: '暂停并停止任务',
   })) return;
   mutate($('pause-button'), '/api/pause', { paused }, paused ? '已暂停，仍会记录收到的消息。' : '已恢复，将自动回复新收到的消息。');
 });
@@ -941,17 +1077,61 @@ $('project-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const name = $('project-name').value.trim();
   const path = $('project-path').value;
-  if (await mutate($('project-add'), '/api/projects/add', { name, path }, '项目已授权。')) {
-    if (name === $('project-name').value.trim() && path === $('project-path').value) $('project-form').reset();
+  const rules = $('project-rules').value;
+  if (await mutate($('project-add'), '/api/projects/add', { name, path, ...(rules && { rules }) }, '项目已授权。')) {
+    if (name === $('project-name').value.trim() && path === $('project-path').value && rules === $('project-rules').value) $('project-form').reset();
+    $('agent-project').value = name;
   }
 });
+$('agent-mode').addEventListener('change', updateComposer);
+$('agent-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if ($('agent-start').disabled) return;
+  const mode = $('agent-mode').value;
+  const name = $('agent-project').value;
+  const request = mode === '测试' ? '' : $('agent-prompt').value;
+  if (['任务', '排队'].includes(mode) && !await confirmAction({
+    title: '直接修改「' + name + '」？', text: agentModes[mode][1], label: agentModes[mode][0],
+  })) return;
+  await task($('agent-start'), async () => {
+    const { id } = await api('/api/agent/start', { mode, name, request });
+    if (request === $('agent-prompt').value) $('agent-prompt').value = '';
+    $('agent-search').value = '';
+    $('agent-filter').value = '';
+    await refresh(true);
+    filterAgentTasks();
+    const row = $('task-' + id);
+    if (row) {
+      row.open = true;
+      row.scrollIntoView({ block: 'nearest' });
+    }
+    notify('已在本机提交任务 #' + id);
+  });
+});
+$('rules-cancel').addEventListener('click', () => $('rules-dialog').close());
+$('rules-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const name = $('rules-dialog').dataset.name;
+  const rules = $('rules-content').value;
+  $('rules-dialog').close();
+  if (!await mutate($('rules-save'), '/api/projects/rules', { name, rules }, '项目约定已保存。')) {
+    if (state.projects.some((item) => item.name === name)) $('rules-dialog').showModal();
+  }
+});
+$('diff-close').addEventListener('click', () => $('diff-dialog').close());
+$('diff-dialog').addEventListener('close', () => {
+  $('diff-file').onchange = null;
+  for (const id of ['diff-file', 'diff-before', 'diff-after', 'diff-actions']) $(id).replaceChildren();
+});
 $('agent-search').addEventListener('input', filterAgentTasks);
+$('agent-filter').addEventListener('change', filterAgentTasks);
 $('detail-cancel').addEventListener('click', () => cancelAgentTask($('detail-cancel'), selectedId));
 $('detail-project').addEventListener('click', () => {
   const row = $('task-' + selectedId);
   if (!row) return;
   setView('projects');
   $('agent-search').value = '';
+  $('agent-filter').value = '';
   filterAgentTasks();
   row.open = true;
   row.querySelector('summary').focus();

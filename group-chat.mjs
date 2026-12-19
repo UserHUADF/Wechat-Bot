@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isProjectCommand } from './web/project-commands.mjs';
 
 const defaults = {
   enabled: false, endpoint: 'http://127.0.0.1:6174', accountId: '', groups: [], friends: [], token: '',
@@ -65,7 +66,7 @@ function allowedText(message, config, data, rules) {
       message.id !== data.messageId || message.direction !== 'incoming' || message.type !== 1 || message.recall ||
       !memberId(message.senderId) || typeof message.body !== 'string') return '';
   const text = message.body.trim();
-  if (!text || text.length > 1200 || /[/／](项目|任务|诊断|历史|状态|结果|继续|取件|预览|取消)/u.test(text)) return '';
+  if (!text || text.length > 1200 || isProjectCommand(text, true)) return '';
   if (rules.has(data.threadId)) {
     const members = rules.get(data.threadId);
     const at = message.mentions;

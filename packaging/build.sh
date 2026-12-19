@@ -59,10 +59,10 @@ function copy_backend() {
 
     for file in server.mjs companion-service.mjs auto-memory.mjs history-store.mjs model.mjs chat.mjs wechat.mjs \
       wechat-media.mjs group-chat.mjs project-delivery.mjs project-preview.mjs \
-      project-service.mjs project-agent.mjs project-files.mjs project-check.mjs package.json package-lock.json; do
+      project-service.mjs project-agent.mjs project-files.mjs project-check.mjs project-review.mjs package.json package-lock.json; do
         cp -p -- "$project_dir/$file" "$target/"
     done
-    for file in index.html styles.css app.mjs favicon.svg; do
+    for file in index.html styles.css app.mjs project-commands.mjs line-diff.mjs favicon.svg; do
         cp -p -- "$project_dir/web/$file" "$target/web/"
     done
     (

@@ -500,3 +500,297 @@ test('同一批消息倒序到达时，先发任务后发取消仍能在模型�
   assert.equal(service.getState().agentTask.status, 'cancelled');
   assert.equal(model.length, 0);
 });
+
+test('同一数据目录不允许第二个服务接管，失败时不改动原任务，原服务退出后可重启', async (t) => {
+  const { service, dataDir, receive, model, restart } = await setup(t, []);
+  receive(1, '/任务 示例 保持运行');
+  await t.waitFor(() => assert.equal(model.length, 1));
+  const second = await createCompanionService({ dataDir }).catch((error) => error);
+  if (second.stop) await second.stop();
+  assert.equal(second.code, 'ALREADY_RUNNING');
+  assert.equal(service.getState().messages.at(-1).status, 'generating');
+  assert.equal(service.getState().agentTask.status, 'running');
+  assert.equal((await restart()).getState().agentTask.status, 'cancelled');
+});
+
+test('明确排队按先后交接，支持取消指定排队项，不占用查询和普通聊天', async (t) => {
+  const { service, receive, model, sent, project } = await setup(t, [
+    null, '聊天继续', { action: 'create', path: 'second.txt', content: 'second' },
+    { action: 'finish', done: true, summary: '已完成排队项' },
+  ]);
+  receive(1, '/任务 示例 保持运行');
+  await t.waitFor(() => assert.equal(model.length, 1));
+  receive(2, '/排队 示例 第二条');
+  receive(3, '／排队 示例 第三条');
+  receive(4, '/队列');
+  receive(5, '普通聊天');
+  await t.waitFor(() => assert.ok(sent.some((m) => m.context_token === 'context-5')));
+  assert.equal(model.length, 2);
+  assert.match(sent.find((m) => m.context_token === 'context-4').item_list[0].text_item.text, /#2[\s\S]*#3/);
+  assert.deepEqual(service.getState().agentTasks.map((item) => item.status), ['running', 'queued', 'queued']);
+  receive(6, '/取消 3');
+  await t.waitFor(() => assert.equal(service.getState().agentTasks.find((item) => item.id === 3).status, 'cancelled'));
+  receive(7, '/取消 1');
+  await t.waitFor(() => assert.equal(service.getState().agentTask.status, 'finished'));
+  assert.equal(service.getState().agentTask.id, 2);
+  assert.equal(await readFile(join(project, 'second.txt'), 'utf8'), 'second');
+  assert.equal(model.length, 4);
+  assert.doesNotMatch(model[1].body, /第二条|保持运行|第三条/);
+  assert.doesNotMatch(model[2].body, /第三条|普通聊天/);
+});
+
+test('暂停取消所有排队项，重启不自动执行，旧指令不能越过重新授权', async (t) => {
+  const { service, receive, model, restart, project } = await setup(t, []);
+  receive(1, '/任务 示例 保持运行');
+  receive(2, '/排队 示例 不应执行');
+  await t.waitFor(() => assert.equal(model.length, 1));
+  assert.equal(service.getState().agentTasks[1]?.status, 'queued');
+  service.setPaused(true);
+  await t.waitFor(() => assert.ok(service.getState().agentTasks.every((v) => v.status === 'cancelled')));
+  const live = await restart();
+  live.setPaused(false);
+  assert.equal(model.length, 1);
+  assert.equal(live.getState().agentTasks.length, 2);
+  live.removeProject('示例');
+  live.addProject({ name: '示例', path: project });
+  assert.deepEqual(live.getState().agentTasks, []);
+});
+
+test('草稿隔离、按需查看差异、应用前冲突验证、应用后防重复与恢复保护', async (t) => {
+  const { service, receive, project, sent, uploads } = await setup(t, [
+    { action: 'read', path: 'a.txt' },
+    { action: 'edit', path: 'a.txt', before: 'old', after: 'new' },
+    { action: 'create', path: 'nested/b.txt', content: 'added' },
+    { action: 'finish', done: true, summary: '草稿已完成' },
+  ]);
+  const file = join(project, 'a.txt');
+  const added = join(project, 'nested/b.txt');
+  await writeFile(file, 'old-private-doc');
+  receive(1, '/草稿 示例 草拟修改');
+  await t.waitFor(() => assert.equal(sent.length, 2));
+  assert.equal(service.getState().agentTask.status, 'review');
+  assert.equal(await readFile(file, 'utf8'), 'old-private-doc');
+  await assert.rejects(readFile(added), { code: 'ENOENT' });
+  assert.doesNotMatch(JSON.stringify(service.getState()), /private-doc/);
+  assert.equal(service.projectDiff(1).files[0].after, 'new-private-doc');
+  receive(2, '/变更 1');
+  receive(3, '/取件 1 2');
+  await t.waitFor(() => assert.equal(sent.length, 4));
+  assert.equal(uploads.length, 0);
+  assert.doesNotMatch(JSON.stringify(sent), /private-doc/);
+  await writeFile(file, 'manual');
+  receive(4, '/应用 1');
+  await t.waitFor(() => assert.equal(sent.length, 5));
+  assert.match(sent[4].item_list[0].text_item.text, /冲突/);
+  await assert.rejects(readFile(added), { code: 'ENOENT' });
+  await writeFile(file, 'old-private-doc');
+  receive(5, '/应用 1');
+  await t.waitFor(() => assert.equal(sent.length, 6));
+  assert.equal(service.getState().agentTask.status, 'finished');
+  assert.equal(await readFile(file, 'utf8'), 'new-private-doc');
+  assert.equal(await readFile(added, 'utf8'), 'added');
+  assert.throws(() => service.reviewProject(1, 'apply'), /待确认/);
+  receive(6, '/取件 1 2');
+  await t.waitFor(() => assert.equal(uploads.length, 1));
+  assert.equal(String(uploads[0]), 'new-private-doc');
+  await writeFile(file, 'changed-after-approval');
+  assert.throws(() => service.reviewProject(1, 'restore'), /冲突/);
+  await writeFile(file, 'new-private-doc');
+  service.reviewProject(1, 'restore');
+  assert.equal(await readFile(file, 'utf8'), 'old-private-doc');
+  assert.equal(await readFile(added, 'utf8'), 'added');
+  assert.equal(service.getState().agentTask.status, 'restored');
+  service.removeProject('示例');
+  assert.throws(() => service.projectDiff(1));
+});
+
+test('指令帮助、只读计划与无模型调用的单独测试都经过项目路由', async (t) => {
+  const { service, receive, sent, model, project } = await setup(t, [
+    { action: 'plan', steps: ['定位问题', '补测试'], completed: 0 },
+    { action: 'finish', done: true, summary: '方案已整理' },
+  ]);
+  await writeFile(join(project, 'demo.test.mjs'), "import test from 'node:test';test('ok', () => {});");
+  receive(1, '/帮助');
+  receive(2, '/计划 示例 设计修改');
+  await t.waitFor(() => assert.equal(sent.length, 3));
+  assert.match(sent.find((m) => m.context_token === 'context-1').item_list[0].text_item.text, /草稿/);
+  assert.equal(service.getState().agentTask.readOnly, true);
+  assert.ok(sent.some((m) => m.context_token === 'context-2' && /补测试/.test(m.item_list[0].text_item.text)));
+  receive(3, '/测试 示例');
+  await t.waitFor(() => assert.equal(sent.length, 5));
+  assert.equal(model.length, 2);
+  assert.equal(service.getState().agentTask.requests, 0);
+  assert.match(service.getState().agentTask.testResult, process.platform === 'darwin' ? /测试通过/ : /仅支持/);
+});
+
+test('本机面板可提交草稿并编辑项目约定，沿用同一队列且不发送微信，拒绝跨项目指令拼接', async (t) => {
+  const { service, sent, model, project } = await setup(t, [
+    { action: 'create', path: 'draft.txt', content: 'safe' },
+    { action: 'finish', done: true, summary: '草稿完成' },
+  ]);
+  const start = (props) => service.startProjectTask({ name: '示例', mode: '草稿', request: '简短说明', ...props });
+  await assert.rejects(start({ name: '示例 其他' }), /授权/);
+  await assert.rejects(start({ mode: '应用' }), /模式/);
+  await assert.rejects(start({ request: '#1 误选附件' }), /附件/);
+  assert.throws(() => service.setProjectRules('示例', 'x'.repeat(2001)));
+  service.setProjectRules('示例', '本项目只用简体中文');
+  const { id } = await start();
+  assert.ok(Number.isSafeInteger(id));
+  await t.waitFor(() => assert.equal(service.getState().agentTask.status, 'review'));
+  assert.match(model[0].body, /本项目只用简体中文/);
+  assert.equal(service.getState().messages.length, 0);
+  assert.equal(sent.length, 0);
+  await assert.rejects(readFile(join(project, 'draft.txt')), { code: 'ENOENT' });
+  service.reviewProject(id, 'discard');
+  assert.throws(() => service.projectDiff(id));
+  assert.equal(service.getState().agentTask.status, 'discarded');
+  service.setPaused(true);
+  await assert.rejects(start(), /恢复/);
+});
+
+test('同批多项目排队有上限，运行期间不可撤权或改约定，交接时不并行、不串上下文', async (t) => {
+  const actions = [null];
+  for (let i = 2; i <= 6; i++) {
+    actions.push({ action: 'create', path: i + '.txt', content: 'job ' + i });
+    actions.push({ action: 'finish', done: true, summary: '完成 ' + i });
+  }
+  const { service, receive, sent, model, project } = await setup(t, actions);
+  const other = join(project, '..', 'other');
+  await mkdir(other);
+  service.addProject({ name: '乙', path: other, rules: '仅属项目乙的约定' });
+  receive(1, '/任务 示例 挂起');
+  for (let i = 2; i < 8; i++) receive(i, '/排队 ' + (i % 2 ? '示例' : '乙') + ' 指定任务' + i);
+  await t.waitFor(() => assert.equal(model.length, 1));
+  assert.equal(service.getState().agentTasks.filter((v) => v.status === 'queued').length, 5);
+  assert.throws(() => service.removeProject('乙'), /取消/);
+  assert.throws(() => service.setProjectRules('乙', '修改规则'), /任务/);
+  assert.match(sent.find((m) => m.context_token === 'context-7').item_list[0].text_item.text, /5 项/);
+  receive(8, '/取消 1');
+  await t.waitFor(() => assert.equal(service.getState().agentTasks.filter((v) => v.status === 'finished').length, 5), { timeout: 3000 });
+  assert.deepEqual(service.getState().agentTasks.map((v) => v.id), [6, 5, 4, 3, 2, 1]);
+  assert.equal(model.length, 11);
+  for (let i = 2; i <= 6; i++) {
+    assert.equal(await readFile(join(i % 2 ? project : other, i + '.txt'), 'utf8'), 'job ' + i);
+    const first = JSON.parse(model[(i - 2) * 2 + 1].body);
+    const input = JSON.parse(first.input[0].content);
+    assert.equal(input.request, '指定任务' + i);
+    assert.equal(input.rules, i % 2 ? undefined : '仅属项目乙的约定');
+    assert.equal(input.previous, undefined);
+  }
+});
+
+test('计划续做要显式指令并带上原计划，未完成草稿重启不允许应用', async (t) => {
+  const { service, receive, model, sent, project, restart } = await setup(t, [
+    { action: 'plan', steps: ['检查假设', '根据步骤修复'] },
+    { action: 'finish', done: true, summary: '计划已列出' },
+    { action: 'finish', done: true, summary: '确认执行' },
+    { action: 'create', path: 'draft.txt', content: '草稿专用内容' },
+    { action: 'finish', done: true, summary: '已生成文件' },
+  ]);
+  receive(1, '/计划 示例 先做计划');
+  await t.waitFor(() => assert.equal(sent.length, 2));
+  receive(2, '/继续 1');
+  await t.waitFor(() => assert.equal(sent.length, 3));
+  assert.equal(model.length, 2);
+  receive(3, '/继续 1 按照计划实现');
+  await t.waitFor(() => assert.equal(sent.length, 5));
+  assert.match(model[2].body, /根据步骤修复/);
+  receive(4, '/草稿 示例 新增文件');
+  await t.waitFor(() => assert.equal(sent.length, 7));
+  assert.ok(service.getState().agentTask.hasDiff);
+  const resumed = await restart();
+  assert.equal(resumed.getState().agentTask.status, 'interrupted');
+  assert.throws(() => resumed.projectDiff(4));
+  receive(5, '/应用 4');
+  await t.waitFor(() => assert.equal(sent.length, 8));
+  assert.doesNotMatch(JSON.stringify(resumed.getState()), /草稿专用内容/);
+  await assert.rejects(readFile(join(project, 'draft.txt')), { code: 'ENOENT' });
+});
+
+test('历史草稿在后续任务完成后可审批，拒绝过期、下发早于草稿完成和非本人消息', async (t) => {
+  const { service, receive, model, sent, project } = await setup(t, [
+    { action: 'create', path: 'draft.txt', content: '内容' },
+    { action: 'finish', done: true, summary: '草稿已完成' },
+    { action: 'finish', done: true, summary: '诊断完成' },
+  ]);
+  receive(1, '/草稿 示例 新增文件');
+  await t.waitFor(() => assert.equal(sent.length, 2));
+  const { updatedAt } = service.getState().agentTask;
+  receive(2, '/应用 1', { create_time_ms: updatedAt - 1 });
+  receive(3, '/应用 1', { from_user_id: 'guest' });
+  receive(4, '/应用 1', { group_id: 'group' });
+  receive(5, '/应用 1', { create_time_ms: updatedAt - 700000 });
+  receive(6, '/诊断 示例 看看');
+  await t.waitFor(() => assert.equal(sent.length, 6));
+  assert.equal(model.length, 3);
+  await assert.rejects(readFile(join(project, 'draft.txt')), { code: 'ENOENT' });
+  receive(7, '/应用 1');
+  await t.waitFor(() => assert.equal(sent.length, 7));
+  assert.equal(await readFile(join(project, 'draft.txt'), 'utf8'), '内容');
+  assert.equal(service.getState().agentTask.readOnly, true);
+  assert.equal(service.getState().agentTasks[1].status, 'finished');
+  service.deleteHistory();
+  assert.throws(() => service.projectDiff(1));
+});
+
+test('运行中外部改动已写文件时不可误报完成，恢复不覆盖外部改动', async (t) => {
+  const actions = [
+    { action: 'read', path: 'existing.txt' },
+    { action: 'edit', path: 'existing.txt', before: 'first', after: 'second' },
+    { action: 'finish', done: true, summary: '所有修改完成' },
+  ];
+  const { project, dataDir } = await setup(t, []);
+  const filename = join(project, 'existing.txt');
+  await writeFile(filename, 'first');
+  const store = openHistoryStore(':memory:');
+  t.after(() => store.close());
+  const agent = createProjectService(store, dataDir);
+  agent.bind({ ownerId: 'test', token: 'test' });
+  agent.addProject({ name: '示例', path: project });
+  const job = agent.startLocal({ name: '示例', mode: '任务', request: '修改文件' }, async () => {
+    if (actions.length === 1) await writeFile(filename, '手工修改');
+    return JSON.stringify(actions.shift());
+  });
+  await job.pending;
+  assert.equal(agent.state().agentTask.status, 'failed');
+  assert.match(agent.state().agentTask.result, /变化|冲突/);
+  assert.throws(() => agent.reviewProject(job.id, 'restore'), /冲突/);
+  assert.equal(await readFile(filename, 'utf8'), '手工修改');
+});
+
+test('排队超过十分钟后跳过，不向模型发送过期指令，不阻塞后续任务', async (t) => {
+  const { service, receive, sent, model } = await setup(t, [null, { action: 'finish', done: true, summary: '正常' }]);
+  receive(1, '/任务 示例 等待');
+  receive(2, '/排队 示例 不执行');
+  await t.waitFor(() => assert.equal(model.length, 1));
+  const future = Date.now() + 601000;
+  t.mock.method(Date, 'now', () => future);
+  receive(3, '/取消 1');
+  await t.waitFor(() => assert.equal(service.getState().agentTasks.find((v) => v.id === 2).status, 'cancelled'));
+  assert.ok(sent.some((m) => /等待超过 10 分钟/.test(m.item_list[0].text_item.text)));
+  receive(4, '/任务 示例 继续');
+  await t.waitFor(() => assert.equal(service.getState().agentTask.status, 'finished'));
+  assert.equal(model.length, 2);
+  assert.equal(JSON.parse(JSON.parse(model[1].body).input[0].content).request, '继续');
+});
+
+test('草稿应用后保留原报告，继续同一草稿时仍先等待确认', async (t) => {
+  const { service, receive, sent, project } = await setup(t, [
+    { action: 'create', path: 'memo.txt', content: 'alpha' },
+    { action: 'finish', done: true, summary: '已建立版本记录' },
+    { action: 'read', path: 'memo.txt' },
+    { action: 'edit', path: 'memo.txt', before: 'alpha', after: 'beta' },
+    { action: 'finish', done: true, summary: '已更新版本' },
+  ]);
+  receive(1, '/草稿 示例 新建版本记录');
+  await t.waitFor(() => assert.equal(sent.length, 2));
+  service.reviewProject(1, 'apply');
+  assert.match(service.getState().agentTask.result, /已建立版本记录/);
+  receive(2, '/继续 1 升级为 beta');
+  await t.waitFor(() => assert.equal(sent.length, 4));
+  assert.equal(service.getState().agentTask.status, 'review');
+  assert.equal(await readFile(join(project, 'memo.txt'), 'utf8'), 'alpha');
+  receive(3, '/放弃 2');
+  await t.waitFor(() => assert.equal(service.getState().agentTask.status, 'discarded'));
+  assert.equal(await readFile(join(project, 'memo.txt'), 'utf8'), 'alpha');
+});

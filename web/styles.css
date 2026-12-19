@@ -199,6 +199,17 @@ input::placeholder, textarea::placeholder { color: var(--subtle); }
 .trial-reply { background: var(--mint); color: var(--ink); border-radius: 8px; margin-top: 16px; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 #agent-task, #project-list, #confirm-text { overflow-wrap: anywhere; }
 #project-list .memory-item-meta { white-space: pre-wrap; }
+.agent-fields, .agent-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+#agent-compose select, #diff-file { max-width: 100%; text-overflow: ellipsis; }
+.agent-fields .field { overflow: hidden; }
+.agent-filters { grid-template-columns: minmax(0, 1fr) 118px; gap: 8px; }
+.agent-plan { padding: 10px 12px 10px 30px; margin: 10px 0 0; font-size: 13px; background: var(--selected); border-radius: 8px; }
+.agent-plan li + li { margin-top: 5px; }
+.agent-plan .done { color: var(--green-deep); }
+.agent-trace { font-size: 13px; margin-top: 10px; }
+.agent-trace p { margin-top: 5px; }
+.status-pill[data-state="review"] { color: var(--amber); background: var(--amber-bg); }
+.status-pill[data-state="finished"], .status-pill[data-state="restored"] { color: var(--green-deep); background: var(--mint); }
 #agent-list { max-height: min(54vh, 480px); overflow: auto; }
 #agent-no-match, #agent-cancel, #social-form, #social-disable { margin-top: 12px; }
 .agent-row { padding: 12px 0; }
@@ -252,6 +263,14 @@ input::placeholder, textarea::placeholder { color: var(--subtle); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 7px; }
 .dialog .button-danger { color: #fff; background: var(--red); border-color: var(--red); }
 .dialog .button-danger:hover { background: #823027; border-color: #823027; }
+.diff-dialog { width: min(1100px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
+.diff-dialog .sheet-heading { justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+.diff-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.diff-columns h3 { font-size: 13px; }
+.diff-columns pre { position: relative; overflow: auto; height: min(52vh, 580px); margin: 6px 0 8px; padding: 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--canvas); tab-size: 2; font: 13px/1.6 ui-monospace, Menlo, monospace; }
+.diff-columns mark { background: #ffddd6; color: #722e25; }
+#diff-after mark { background: #c9f0d7; color: #134329; }
+#diff-info { margin: 8px 0 14px; }
 .toast { position: fixed; z-index: 5; bottom: 19px; right: 20px; display: flex; align-items: center; justify-content: space-between; gap: 10px; max-width: min(415px, calc(100vw - 32px)); border: 1px solid #4a6c59; background: #274838; color: #fafcf9; border-radius: 8px; padding: 8px 8px 8px 12px; box-shadow: 0 8px 24px #1b382322; font-size: 12px; }
 .toast[data-kind="error"] { background: #77362e; border-color: #9b594d; }
 .icon-button { display: grid; place-items: center; border: 0; width: 23px; height: 23px; border-radius: 4px; flex-shrink: 0; background: transparent; color: inherit; padding: 0; }
@@ -286,6 +305,10 @@ input::placeholder, textarea::placeholder { color: var(--subtle); }
 }
 
 @media (max-width: 600px) {
+  .diff-columns { grid-template-columns: minmax(0, 1fr); }
+  .diff-columns pre { height: 23vh; }
+  .diff-dialog { padding: 14px; }
+  .agent-filters { grid-template-columns: minmax(0, 1fr) 108px; }
   .app-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { padding: 6px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
   .brand, .sidebar-bottom { display: none; }
@@ -322,6 +345,7 @@ input::placeholder, textarea::placeholder { color: var(--subtle); }
 }
 
 @media (max-width: 355px) {
+  .agent-fields { grid-template-columns: minmax(0, 1fr); }
   .topbar h1 { font-size: 16px; }
   .title-group, .topbar-actions { gap: 4px; }
   .pause-button .icon, .nav-button .icon { display: none; }

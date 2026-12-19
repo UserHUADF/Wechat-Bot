@@ -13,6 +13,8 @@ const staticFiles = new Map([
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
+  ['/project-commands.mjs', ['project-commands.mjs', 'text/javascript; charset=utf-8']],
+  ['/line-diff.mjs', ['line-diff.mjs', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
 ]);
 
@@ -82,7 +84,11 @@ const actions = new Map([
   ['/api/roles/activate', ({ id }) => service.activateRolePreset(id)],
   ['/api/projects/add', (project) => service.addProject(project)],
   ['/api/projects/remove', ({ name }) => service.removeProject(name)],
+  ['/api/projects/rules', ({ name, rules }) => service.setProjectRules(name, rules)],
+  ['/api/agent/start', (input) => service.startProjectTask(input)],
   ['/api/agent/cancel', ({ id }) => service.cancelAgentTask(id)],
+  ['/api/agent/diff', ({ id }) => service.projectDiff(id)],
+  ['/api/agent/review', ({ id, action }) => service.reviewProject(id, action)],
   ['/api/social', (config) => service.setSocial(config)],
   ['/api/memory/add', (memory) => service.addMemory(memory)],
   ['/api/memory/auto', ({ enabled }) => service.setAutoMemory(enabled)],
@@ -209,7 +215,7 @@ try {
 } catch (error) {
   console.error(error.code === 'EADDRINUSE'
     ? '陪聊面板端口已占用，请先退出这台电脑上正在运行的陪聊程序。'
-    : '陪聊面板启动失败。请检查应用数据目录和运行环境。');
+    : error.code === 'ALREADY_RUNNING' ? error.message : '陪聊面板启动失败。请检查应用数据目录和运行环境。');
   process.exitCode = 1;
   await stop();
 }

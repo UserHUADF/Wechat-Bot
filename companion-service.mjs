@@ -10,6 +10,7 @@ import { createGroupChat } from './group-chat.mjs';
 import { openHistoryStore } from './history-store.mjs';
 import { DEFAULT_PROVIDER, generateReply, listModels, normalizeProviderBaseUrl } from './model.mjs';
 import { createProjectService } from './project-service.mjs';
+import { isProjectCommand } from './web/project-commands.mjs';
 import { bindWeChat, createWeChat } from './wechat.mjs';
 
 const DEFAULT_ROLE = { identity: '中文陪聊伙伴', tone: '温和、自然、简短。先听我说，再按需要给建议。' };
@@ -409,7 +410,7 @@ export async function createCompanionService({ dataDir, demo = false }) {
     const inserted = store.ingest(entries, checkpoint);
     if (paused) return inserted.length;
     for (const item of inserted) {
-      if (!item.entry.attachments?.length && !/^[/／](项目|任务|诊断|历史|状态|结果|继续|取件|预览|取消)/u.test(item.entry.text)) {
+      if (!item.entry.attachments?.length && !isProjectCommand(item.entry.text)) {
         queue.push({ ...item, transport });
         continue;
       }
@@ -623,6 +624,32 @@ export async function createCompanionService({ dataDir, demo = false }) {
     },
     cancelAgentTask(id) {
       agent.cancelAgentTask(requireId(id));
+    },
+    projectDiff(id) {
+      return agent.projectDiff(requireId(id));
+    },
+    setProjectRules(name, rules) {
+      agent.setProjectRules(name, rules);
+    },
+    async startProjectTask(input) {
+      if (demo || paused || bindingTask || !account || connection.status === 'expired' || shutdown.signal.aborted) {
+        throw userError('请先完成微信绑定并恢复服务。', 409);
+      }
+      const key = apiKey;
+      const settings = provider;
+      const ask = key ? (messages, signal) => generateReply(key, messages, signal, settings, true) : null;
+      const { id, pending, accepted } = agent.startLocal(input, ask);
+      if (!accepted) throw userError(await pending, 409);
+      projectReplies.add(pending);
+      const done = () => projectReplies.delete(pending);
+      pending.then(done, done);
+      return { id };
+    },
+    reviewProject(id, action) {
+      if (paused || bindingTask || connection.status === 'expired' || shutdown.signal.aborted) {
+        throw userError('请先完成绑定并恢复服务。', 409);
+      }
+      return { result: agent.reviewProject(requireId(id), action) };
     },
     setPaused(value) {
       if (typeof value !== 'boolean') throw userError('暂停状态无效。');

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import QRCode from 'qrcode';
 import { createCompanion, messageText } from './chat.mjs';
 import { generateReply, OPENAI_MODEL } from './model.mjs';
+import { acquireInstanceLock } from './history-store.mjs';
 import { bindWeChat, createWeChat } from './wechat.mjs';
 
 const stateDir = join(homedir(), 'Library', 'Application Support', '微信陪聊');
@@ -136,7 +137,6 @@ async function listenOnWeChat(account, respond, signal) {
 
 async function main(signal) {
   const mode = process.argv[2];
-  if (mode !== '--demo') await mkdir(stateDir, { recursive: true, mode: 0o700 });
   if (mode === '--link') {
     await linkAccount(signal);
     return;
@@ -154,11 +154,18 @@ async function main(signal) {
   await listenOnWeChat(account, respond, signal);
 }
 
+let lock;
 try {
+  if (process.argv[2] !== '--demo') {
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    lock = acquireInstanceLock(join(stateDir, 'companion.sqlite'));
+  }
   await main(shutdown.signal);
 } catch (error) {
   if (!shutdown.signal.aborted) {
     console.error(error.message);
     process.exitCode = 1;
   }
+} finally {
+  lock?.close();
 }

@@ -10,8 +10,35 @@ function memoryFingerprint(text) {
   return normalized ? createHash('sha256').update(normalized).digest('hex') : null;
 }
 
+export function acquireInstanceLock(file) {
+  // Acquire the lease before startup recovery can mark another instance's replies interrupted.
+  const lock = new DatabaseSync(file === ':memory:' ? file : file + '.lock');
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+    return lock;
+  } catch (error) {
+    lock.close();
+    if (error.errcode === 5) {
+      throw Object.assign(new Error('该数据目录已有微信助手在运行，请先退出原实例。'), { code: 'ALREADY_RUNNING' });
+    }
+    throw error;
+  }
+}
+
 export function openHistoryStore(file) {
-  const db = new DatabaseSync(file);
+  const lock = acquireInstanceLock(file);
+  let db;
+  try {
+    db = new DatabaseSync(file);
+    return initialize(db, lock);
+  } catch (error) {
+    db?.close();
+    lock.close();
+    throw error;
+  }
+}
+
+function initialize(db, lock) {
   db.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS settings (
@@ -211,6 +238,7 @@ export function openHistoryStore(file) {
     },
     close() {
       db.close();
+      lock.close();
     },
   };
 }

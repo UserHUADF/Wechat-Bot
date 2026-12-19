@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { mkdir, mkdtemp, open, opendir, realpath, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
-import { allowedName } from './project-files.mjs';
+import { allowedName, directoryId, openProjectFiles } from './project-files.mjs';
 
 const run = promisify(execFile);
 
@@ -19,9 +20,10 @@ const profile = [
   '(allow file-read* (subpath (param "ROOT")) (literal "/") (literal "/dev/urandom") (literal "/dev/null") (literal "/dev/random"))',
 ].join('\n');
 
-async function snapshot(root, destination, signal) {
+async function snapshot(root, destination, signal, draft = false) {
   let entries = 1500;
   let bytes = 16 * 1024 * 1024;
+  let hasTests = false;
   async function visit(source, target) {
     if (await realpath(source) !== source) throw new Error();
     for await (const item of await opendir(source)) {
@@ -42,7 +44,8 @@ async function snapshot(root, destination, signal) {
           const data = Buffer.alloc(info.size);
           if ((await file.read(data)).bytesRead !== info.size) throw new Error();
           if (!data.includes(0) && Buffer.from(data.toString()).equals(data)) {
-            await writeFile(to, data, { flag: 'wx', mode: 0o400 });
+            if (/(?:^|\/)(?:test\/.*|test(?:-.+)?|.+[.\-_]test)\.[cm]?js$/.test(relative(root, from))) hasTests = true;
+            await writeFile(to, data, { flag: 'wx', mode: draft ? 0o600 : 0o400 });
           }
         } finally {
           await file.close();
@@ -51,17 +54,34 @@ async function snapshot(root, destination, signal) {
     }
   }
   await visit(root, destination);
+  return hasTests;
+}
+
+export async function withDraft(project, signal, execute) {
+  const files = openProjectFiles(project);
+  files.verifyRoot();
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'wechat-draft-'));
+  try {
+    await snapshot(project.path, dir, signal, true);
+    files.verifyRoot();
+    signal.throwIfAborted();
+    return await execute({ ...project, path: dir, rootId: directoryId(dir) });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 export async function checkProject(root, kind, signal) {
   signal?.throwIfAborted();
-  if (kind !== 'node_test' || process.platform !== 'darwin') {
+  if (kind === 'auto' && process.platform !== 'darwin') return '';
+  if (!['node_test', 'auto'].includes(kind) || process.platform !== 'darwin') {
     return '隔离测试未执行。仅支持 macOS 上的 Node 内置测试。';
   }
   let dir;
   try {
     dir = await mkdtemp('/private/tmp/wechat-test-');
-    await snapshot(root, dir, signal);
+    const hasTests = await snapshot(root, dir, signal);
+    if (kind === 'auto' && !hasTests) return '';
     signal?.throwIfAborted();
     const result = await run('/usr/bin/sandbox-exec', [
       '-D', 'NODE=' + process.execPath, '-D', 'ROOT=' + dir, '-p', profile,
