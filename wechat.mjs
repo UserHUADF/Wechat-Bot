@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import pkg from './package.json' with { type: 'json' };
 import { downloadAttachment, uploadAttachment } from './wechat-media.mjs';
 
 const DEFAULT_ORIGIN = 'https://ilinkai.weixin.qq.com';
@@ -13,10 +14,10 @@ const APP_HEADERS = {
 };
 const BASE_INFO = {
   channel_version: PROTOCOL_VERSION,
-  bot_agent: 'WechatCompanion/1.0.0',
+  bot_agent: 'WechatCompanion/' + pkg.version,
 };
 const LONG_POLL_TIMEOUT = 35_000;
-const LARGE_ID_FIELDS = new Set(['message_id', 'msg_id', 'svr_id']);
+const LARGE_ID_FIELDS = new Set(['message_id', 'msg_id', 'svr_id', 'seq']);
 
 function trustedOrigin(value) {
   const url = new URL(value);
@@ -87,12 +88,16 @@ async function requestJson(origin, path, {
     throw requestError('微信接口返回的响应无法解析。', 'RESPONSE');
   }
 
-  const codes = [data.errcode, data.ret].map(Number).filter(Number.isInteger);
-  const failureCode = codes.includes(-14) ? -14 : codes.find((code) => code !== 0);
+  const codes = [data.errcode, data.ret].filter((code) => code !== undefined)
+    .map((code) => typeof code === 'string' && /^-?\d+$/.test(code.trim()) ? Number(code) : code);
+  const failureCode = codes.includes(-14) ? -14 : codes.find((code) => Number.isSafeInteger(code) && code !== 0);
   if (failureCode !== undefined) {
     const expired = failureCode === -14 && Boolean(token);
     const message = expired ? '微信会话已失效。' : `微信接口返回错误 ${failureCode}。`;
     throw requestError(message, failureCode, expired);
+  }
+  if (path === 'sendmessage' && codes.some((code) => !Number.isSafeInteger(code))) {
+    throw requestError('微信发送状态无法确认。', 'RESPONSE');
   }
   return data;
 }

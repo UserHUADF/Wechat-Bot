@@ -221,6 +221,29 @@ test('首条微信回执阻塞时，取消能立即停止任务并释放下一�
   assert.equal(model.length, 1);
 });
 
+test('首条回执迟迟不返回时仍能执行任务，只回传一次最终结果', async (t) => {
+  const { service, receive, sent, model } = await setup(t, [
+    { action: 'finish', done: true, summary: '任务正常完成' },
+  ], { holdReceipt: true });
+  receive(1, '/任务 示例 检查项目');
+  await t.waitFor(() => assert.equal(service.getState().messages.at(-1)?.status, 'accepted'), { timeout: 5000 });
+  assert.equal(model.length, 1);
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].item_list[0].text_item.text, /任务正常完成/);
+});
+
+test('隔离测试结束后等待模型回复时，微信进度已包含测试结果', { skip: process.platform !== 'darwin' }, async (t) => {
+  const { service, project, receive, sent, model } = await setup(t, [{ action: 'test' }]);
+  await writeFile(join(project, 'ok.test.mjs'), "import test from 'node:test'; test('ok', () => {});");
+  receive(1, '/任务 示例 检查现有测试');
+  await t.waitFor(() => assert.equal(model.length, 2));
+  receive(2, '/进度 1');
+  await t.waitFor(() => assert.equal(sent.length, 2));
+  assert.equal(service.getState().agentTask.status, 'running');
+  assert.match(sent[1].item_list[0].text_item.text, /测试通过.*1 项通过/);
+  assert.match(service.getState().agentTask.testResult, /1 项通过/);
+});
+
 test('同一消息先收到未完成文本，仅执行最终任务一次', async (t) => {
   const { service, receive, sent, model } = await setup(t, [
     { action: 'finish', done: true, summary: '处理完整需求' },
@@ -793,4 +816,34 @@ test('草稿应用后保留原报告，继续同一草稿时仍先等待确认',
   receive(3, '/放弃 2');
   await t.waitFor(() => assert.equal(service.getState().agentTask.status, 'discarded'));
   assert.equal(await readFile(join(project, 'memo.txt'), 'utf8'), 'alpha');
+});
+
+test('大序号微信任务可完成读写、隔离测试和原会话回传，重复投递不会再调用模型', { skip: process.platform !== 'darwin' }, async (t) => {
+  const { service, project, receive, model, sent } = await setup(t, [
+    { action: 'read', path: 'add.mjs' },
+    { action: 'edit', path: 'add.mjs', before: 'a - b', after: 'a + b' },
+    { action: 'test' },
+    { action: 'finish', done: true, summary: '修复加法' },
+  ]);
+  const original = 'export function add(a, b) { return a - b; }\n';
+  const tests = "import test from 'node:test'; import assert from 'node:assert/strict'; import { add } from './add.mjs';\n" +
+    "test('positive', () => assert.equal(add(7, 4), 11)); test('negative', () => assert.equal(add(8, -5), 3));";
+  await writeFile(join(project, 'add.mjs'), original);
+  await writeFile(join(project, 'add.test.mjs'), tests);
+  const event = { message_id: undefined, seq: JSON.rawJSON('9007199254740993'), context_token: 'case-chat' };
+  receive(1, '/任务 示例 修好 add.mjs 的加法，运行测试并回报结果', event);
+  await t.waitFor(() => assert.ok(sent.length));
+  assert.match(sent[0].item_list[0].text_item.text, /已接收任务 #1/);
+  await t.waitFor(() => assert.equal(service.getState().messages.at(-1).status, 'accepted'), { timeout: 5000 });
+  receive(2, '/任务 示例 修好 add.mjs 的加法，运行测试并回报结果', event);
+  receive(3, '/结果 1');
+  await t.waitFor(() => assert.ok(sent.some((m) => m.context_token === 'context-3')));
+  assert.equal(service.getState().agentTasks.length, 1);
+  assert.equal(service.getState().agentTask.status, 'finished');
+  assert.equal(model.length, 4);
+  assert.equal(await readFile(join(project, 'add.mjs'), 'utf8'), original.replace('a - b', 'a + b'));
+  assert.equal(await readFile(join(project, 'add.test.mjs'), 'utf8'), tests);
+  assert.deepEqual(sent.map((m) => m.context_token), ['case-chat', 'case-chat', 'context-3']);
+  assert.match(sent[1].item_list[0].text_item.text, /写入文件：add\.mjs[\s\S]*2 项通过/);
+  assert.equal(sent[2].item_list[0].text_item.text, sent[1].item_list[0].text_item.text);
 });

@@ -260,7 +260,8 @@ export function createProjectService(store, dataDir) {
     const kind = planOnly ? '只读计划' : readOnly ? '只读诊断' : testOnly ? '隔离测试' : draft ? '草稿' : '直接执行';
     const notice = queued ? `任务 #${id} · ${name} 已排队，前面有 ${waiting.length} 项。发「/取消 ${id}」退出。` :
       `已接收任务 #${id} · ${name}（${kind}）。发送「/状态」查看进度，或「/取消 ${id}」停止。`;
-    const receiptSignal = AbortSignal.any([control.signal, AbortSignal.timeout(15000)]);
+    // A slow acknowledgement should not hold the task for the full result-delivery timeout.
+    const receiptSignal = AbortSignal.any([control.signal, AbortSignal.timeout(3000)]);
     const receipt = (async () => acknowledge(notice, receiptSignal))();
     const acknowledged = abortable(receipt, receiptSignal).catch(() => {});
     if (queued) {

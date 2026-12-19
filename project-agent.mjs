@@ -70,6 +70,7 @@ export async function runProjectTask({ project, request, ask, signal, progress, 
     update(kind === 'auto' ? '查找并运行项目测试' : '运行隔离测试');
     const feedback = await checkProject(project.path, kind, signal);
     testResult = feedback.split('\n')[0];
+    if (!testOnly && testResult) update(testResult);
     return feedback;
   }
 

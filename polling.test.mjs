@@ -81,3 +81,16 @@ test('微信会话失效会停止正在生成的普通回复', async (t) => {
   assert.equal(generation.aborted, true);
   assert.equal(sent.length, 0);
 });
+
+test('微信仅提供 64 位 seq 时保留相邻编号，重复投递只处理一次', async (t) => {
+  const first = { ...message, message_id: undefined, seq: JSON.rawJSON('9007199254740992') };
+  const second = { ...first, seq: JSON.rawJSON('9007199254740993') };
+  const { service, sent, cursors } = await setup(t, {
+    poll: (n, signal) => n === 1 ? Response.json({ msgs: [first, second, first], get_updates_buf: 'two' })
+      : delay(10000, undefined, { signal }),
+  });
+  await t.waitFor(() => assert.equal(cursors.length, 2));
+  assert.equal(service.getState().messages.length, 2);
+  assert.equal(sent.length, 2);
+  assert.ok(sent.every((msg) => msg.context_token === 'context'));
+});

@@ -89,6 +89,18 @@ test('微信空响应视为结果未知，业务错误 -14 优先标记会话失
   assert.equal(network.mock.callCount(), 2);
 });
 
+test('微信回传遇到异常状态码不误报成功，不自动重发，保留失效判断', async (t) => {
+  const responses = [{ ret: 'busy' }, { ret: 0, errcode: false }, { ret: null }, { ret: 'bad', errcode: '-14' }, { ret: '0' }];
+  const network = t.mock.method(globalThis, 'fetch', async () => Response.json(responses.shift()));
+  const wechat = createWeChat({ token: 'test-token', ownerId: 'test-owner' });
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(wechat.reply(privateMessage, '结果', signal), { code: 'RESPONSE', sessionExpired: false });
+  }
+  await assert.rejects(wechat.reply(privateMessage, '结果', signal), { code: -14, sessionExpired: true });
+  assert.deepEqual(await wechat.reply(privateMessage, '结果', signal), { ret: '0' });
+  assert.equal(network.mock.callCount(), 5);
+});
+
 test('微信长消息中途失败停止发送，标记结果未知并保留会话失效状态', async (t) => {
   const responses = [Response.json({ ret: 0 }), Response.json({ ret: 0, errcode: -14 })];
   const network = t.mock.method(globalThis, 'fetch', async () => responses.shift());
